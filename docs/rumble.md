@@ -27,6 +27,19 @@ normal exit clear/stop output. A render stall longer than 250 ms clears values;
 if the UI itself stalls, SDL's outstanding effect expires. These timings are
 host watchdog policy, not durations decoded from the game.
 
+## HD Rumble (Windows)
+
+With **HD Rumble** on (the default; `hd_rumble` in `larecomp.ini`) and `renhdrum.dll` beside the program,
+`runtime/hle/hd_rumble.c` hands the vibration values, frequencies included, to RenHDrum instead of SDL, for the
+controllers it knows: Switch Pro Controller, DualSense, DualShock 4, Xbox, Steam Controller (2026) and Flydigi Apex 5 (grips
+and force triggers). Every other controller, and every one without the DLL, rumbles through SDL as above.
+
+- Only the controller the game reads is given to it. A menu page, a lost window focus and the exit stop it.
+- Its own settings are in `renhdrum.ini` beside the program. The connected controller's are listed under Settings,
+  Controls, HD Rumble.
+- `third_party/renhdrum/README.md` says where the files and the DLL come from and how to update them.
+- The log lines start with `[rumble] renhdrum:`.
+
 ## Required timer fix
 
 The game's vibration graph uses a 5 ms TimerEvent. The kernel must return

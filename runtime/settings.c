@@ -59,6 +59,7 @@ Settings g_settings = {
     .menu_sounds = true,
     .rumble = true,
     .rumble_strength = 100,
+    .hd_rumble = true,
     .controller_light = true,
     .show_fps = FPS_OFF,
     .notify_devices = true,
@@ -309,6 +310,7 @@ static bool settings_apply(const char *key, const char *val) {
     }
     else if (!strcmp(key, "rumble")) g_settings.rumble = atoi(val) != 0;
     else if (!strcmp(key, "rumble_strength")) g_settings.rumble_strength = atoi(val);
+    else if (!strcmp(key, "hd_rumble")) g_settings.hd_rumble = atoi(val) != 0;
     else if (!strcmp(key, "controller_light")) g_settings.controller_light = atoi(val) != 0;
     else if (!strcmp(key, "background_input")) g_settings.bg_input = atoi(val) != 0;
     else if (!strcmp(key, "move_360")) g_settings.move_360 = atoi(val) != 0;
@@ -622,6 +624,7 @@ static void write_settings(FILE *f) {
     }
     fprintf(f, "rumble = %d\n", g_settings.rumble);
     fprintf(f, "rumble_strength = %d\n", g_settings.rumble_strength);
+    fprintf(f, "hd_rumble = %d\n", g_settings.hd_rumble);
     fprintf(f, "controller_light = %d\n", g_settings.controller_light);
     fprintf(f, "background_input = %d\n", g_settings.bg_input);
     fprintf(f, "hookshot_8way = %d\n", g_settings.hookshot_8way);

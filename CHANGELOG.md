@@ -11,6 +11,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   now English (US). Auto picks English (UK) for British, Irish, Australian and New Zealand English.
 - Controller pop-up: a small notice in the top right corner when a controller connects or disconnects, on the start
   screen and in game. New Settings tab Interface turns it off (Notifications > Device Notifications).
+- HD Rumble (Windows): Settings > Controls > HD Rumble plays the game's own vibration on Switch Pro Controllers, DualSense,
+  DualShock 4, Xbox, Steam and Flydigi Apex 5 controllers, through RenHDrum.
 - Discord Rich Presence on Mac, Windows and Linux: Discord shows "Playing ReTri" while the app is open. On by
   default; turn it off in Settings > Interface > Enable Discord Rich Presence.
 - Settings > Video > Bloom: Off removes the glow around bright lights and surfaces (#230). On by default.

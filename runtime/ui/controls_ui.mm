@@ -24,6 +24,7 @@ extern "C" {
 #include "../platform.h"
 #include "../input_bind.h"
 #include "../settings.h"
+#include "../hd_rumble.h"
 int input_pad_family(void);              // runtime/hle/input.c
 SDL_JoystickID input_active_pad(void);   // runtime/hle/input.c: the controller the game reads (0: none yet)
 #if PLAT_TOUCH
@@ -34,6 +35,45 @@ int game_in_play(void);  // hle/warp.c
 void menu_toggle(void);  // menu.mm
 #endif
 }
+
+#ifdef _WIN32
+// HD Rumble (runtime/hle/hd_rumble.c) under Rumble: the switch, with what it does for the controller in use, and the
+// rows RenHDrum itself has for that controller (names and help are the library's own)
+static void hd_rumble_section(void) {
+    char desc[700];
+    snprintf(desc, sizeof desc, "%s\n\n%s\n\n%s",
+             L("Plays the game's HD Rumble in full on a Switch Pro Controller, DualSense, Xbox, DualShock 4, Steam "
+               "Controller (2026) or Flydigi Apex 5. Off: the standard rumble."),
+             L(hd_rumble_status()), "RenHDrum: github.com/trzz1214/RenHDrum");
+    if (!g_settings.rumble) opt_disable_next(), opt_needs_next("Rumble");
+    opt_toggle("HD Rumble", &g_settings.hd_rumble, true, desc);
+    if (!g_settings.rumble || !g_settings.hd_rumble) return;
+    HdRumbleRow r[12];
+    int n = hd_rumble_rows(r, 12);
+    for (int i = 0; i < n; i++) {
+        int v = hd_rumble_get(r[i].key, r[i].def);
+        bool changed = false;
+        if (r[i].kind == 0) {
+            bool on = v != 0;
+            changed = opt_toggle(r[i].label, &on, r[i].def != 0, r[i].help);
+            v = on;
+        } else if (r[i].kind == 1) {
+            changed = opt_int(r[i].label, &v, r[i].min, r[i].max, r[i].step, r[i].def, "%d%%", r[i].help);
+        } else {  // (a choice: its names in one string, "Detailed (5 ms)|Compatible")
+            static char buf[256];
+            const char *names[8];
+            int k = 0;
+            snprintf(buf, sizeof buf, "%s", r[i].choices);
+            for (char *p = buf; p && k < 8;) {
+                names[k++] = p;
+                if ((p = strchr(p, '|')) != NULL) *p++ = 0;
+            }
+            changed = opt_choice(r[i].label, &v, names, k, r[i].def, r[i].help);
+        }
+        if (changed) hd_rumble_set(r[i].key, v);
+    }
+}
+#endif
 
 // ------------------------------------------------------------------ Configure inputs: what's on it
 // (ReTri Menu: its buttons, then the shortcuts that open it - Open menu was a category of its own, user 2026-11-18)
@@ -409,6 +449,9 @@ extern "C" void controls_tab_draw(float scale) {
         if (!g_settings.rumble) opt_disable_next(), opt_needs_next("Rumble");
         if (opt_choice("Intensity", &i, pct, 4, 3, "How strong the vibration is.", false))
             g_settings.rumble_strength = (i + 1) * 25;
+#ifdef _WIN32
+        hd_rumble_section();
+#endif
         opt_child_end();
     }
     opt_toggle("Controller light", &g_settings.controller_light, true,

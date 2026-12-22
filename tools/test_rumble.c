@@ -6,6 +6,7 @@ static void input_reset(void);
 static void input_pad_poll(void);
 static void input_load_user_mappings(void);
 static bool input_user_blocked(const SDL_Event *e);
+#define HD_RUMBLE_TEST
 static int input_pad_family(void);
 static void input_handle_event(const SDL_Event *e);
 static void input_frame(uint64_t frame);
@@ -31,6 +32,16 @@ static Uint32 duration;
 Uint64 SDL_GetTicks(void) { return ticks; }
 SDL_Window *SDL_GetKeyboardFocus(void) { return focus ? (SDL_Window *)1 : NULL; }
 bool menu_is_open(void) { return menu; }
+// HD Rumble (runtime/hle/hd_rumble.c): what a controller playing it was sent
+static bool hd_claimed;
+static unsigned hd_calls;
+static float hd_got[2][4];
+void hd_rumble_pad(SDL_Gamepad *g) { (void)g; }
+bool hd_rumble_active(void) { return hd_claimed; }
+void hd_rumble_poll(void) {}
+void hd_rumble_send(int side, float la, float lf, float ha, float hf) {
+    hd_calls++; hd_got[side][0] = la; hd_got[side][1] = lf; hd_got[side][2] = ha; hd_got[side][3] = hf;
+}
 Settings g_settings = {.rumble = true, .rumble_strength = 100};  // (the Rumble settings: on, full, as by default)
 void SDL_LockSpinlock(SDL_SpinLock *p) { (void)p; }
 void SDL_UnlockSpinlock(SDL_SpinLock *p) { (void)p; }
@@ -119,6 +130,22 @@ int main(void) {
     supported = false; single(handles[0], (RumbleValue){.low_amp=1});
     input_rumble_poll(); assert(rumble_warned); // graceful unsupported hardware
     input_rumble_reset(); assert(low == 0 && high == 0 && input_rumble_permitted());
-    puts("PASS: IPC, mapping, mixing, permission, renewal, stop, stall, focus/menu, reconnect, unsupported, reset");
+
+    // a controller that plays HD Rumble: the values as sent, with their frequencies, and SDL's rumble left alone
+    supported = true; hd_claimed = true; rumble_frame_ms = ticks; input_rumble_poll();
+    before = calls; hd_calls = 0;
+    single(handles[1], (RumbleValue){.low_amp=.5f, .low_hz=120, .high_amp=.25f, .high_hz=400});
+    assert(hd_calls == 1 && fabsf(hd_got[1][0] - .5f) < 1e-4f && hd_got[1][1] == 120 && fabsf(hd_got[1][2] - .25f) < 1e-4f && hd_got[1][3] == 400);
+    ticks += 10; input_rumble_poll(); unsigned held = hd_calls; ticks += 10; input_rumble_poll(); assert(hd_calls == held);
+    ticks += 50; input_rumble_poll(); assert(hd_calls == held + 2 && hd_got[1][1] == 120);  // a held value is renewed
+    g_settings.rumble_strength = 50; single(handles[1], (RumbleValue){.low_amp=1, .low_hz=120, .high_hz=400});
+    assert(fabsf(hd_got[1][0] - .5f) < 1e-4f); g_settings.rumble_strength = 100;  // Intensity 50%
+    menu = true; input_rumble_poll(); assert(hd_got[1][0] == 0 && hd_got[1][1] == 160 && hd_got[1][3] == 320);  // stopped, once
+    held = hd_calls; input_rumble_poll(); single(handles[1], (RumbleValue){.low_amp=1, .low_hz=120, .high_hz=400});
+    assert(hd_calls == held); menu = false; input_rumble_poll();
+    input_rumble_pulse(65535, 0, 100); ticks += 1; input_rumble_poll(); assert(hd_got[0][0] == 1 && hd_got[1][0] == 1);  // our own
+    ticks += 200; rumble_frame_ms = ticks; assert(calls == before);
+    input_rumble_stop(); assert(calls == before && hd_got[0][0] == 0 && hd_got[1][0] == 0); hd_claimed = false;
+    puts("PASS: IPC, mapping, mixing, permission, renewal, stop, stall, focus/menu, reconnect, unsupported, reset, HD Rumble");
     return 0;
 }
