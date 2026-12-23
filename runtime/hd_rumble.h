@@ -7,7 +7,8 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-#if defined(_WIN32) || defined(HD_RUMBLE_TEST)  // (HD_RUMBLE_TEST: tools/test_rumble.c brings its own)
+// (tests that include input.c: HD_RUMBLE_TEST - tools/test_rumble.c brings its own; HD_RUMBLE_NONE - no HD Rumble, as off Windows)
+#if (defined(_WIN32) && !defined(HD_RUMBLE_NONE)) || defined(HD_RUMBLE_TEST)
 void hd_rumble_pad(SDL_Gamepad *g);  // the controller the game reads (NULL: none). UI thread
 bool hd_rumble_active(void);         // that controller plays HD Rumble now (SDL's rumble stays off it)
 void hd_rumble_send(int side, float low_amp, float low_hz, float high_amp, float high_hz);  // any thread
