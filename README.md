@@ -340,6 +340,8 @@ Thanks also to everyone who reports issues and tests builds. Your logs and scree
 - [Sparkle](https://sparkle-project.org) - the macOS app's updater (MIT, `Contents/Resources/Sparkle-LICENSE.txt` in the app)
 - [borealis](https://github.com/encounter/borealis) by Luke Street - its Discord IPC client, adapted for Discord Rich
   Presence (MIT, `third_party/borealis/LICENSE`); the crash report setup follows its Sentry module, as used by Dusklight
+- HD Rumble by [RenHDrum](https://github.com/trzz1214/RenHDrum) (Three-Dola) - the game's vibration on Switch, PlayStation,
+  Xbox, Steam and Flydigi controllers on Windows (MIT, `third_party/renhdrum/LICENSE-MIT`)
 - [SMAA](https://github.com/iryoku/smaa) by Jorge Jimenez, Jose I. Echevarria, Belen Masia, Fernando Navarro and Diego
   Gutierrez - the anti-aliasing option (MIT, `third_party/smaa/LICENSE.txt`)
 - [AMD FidelityFX Super Resolution 1](https://github.com/GPUOpen-Effects/FidelityFX-FSR) - the Windows and Linux upscaler
@@ -405,6 +407,7 @@ Release builds include these components; their source code for the exact version
 | BIZ UDPGothic font (Regular, Linux and Windows) | 1.05 (Google Fonts) | SIL OFL 1.1 | https://github.com/googlefonts/morisawa-biz-ud-gothic, https://github.com/google/fonts/tree/main/ofl/bizudpgothic |
 | DejaVu Sans font (Book, Bold) | 2.37 | Bitstream Vera license (DejaVu changes public domain) | https://github.com/dejavu-fonts/dejavu-fonts/releases/tag/version_2_37 |
 | sentry-native with Crashpad (opt-in crash reports: macOS, Windows x64, Linux x64; release and nightly builds) | 0.13.6 | MIT; Crashpad: Apache 2.0; its parts: `licenses/sentry-native.txt` | https://github.com/getsentry/sentry-native/releases/download/0.13.6/sentry-native.zip |
+| RenHDrum (HD Rumble, Windows; with Flydigi Apex 5 support) | 0.8.1, commit `8d55469` | MIT or Apache 2.0 | https://github.com/victoria4dx/RenHDrum/tree/flydigi-apex5, https://github.com/trzz1214/RenHDrum |
 | SMAA (shader and lookup textures, built in) | 2013 (repository master) | MIT | https://github.com/iryoku/smaa |
 
 The exact build scripts that fetch and build these (with checksums) are in this repository: `tools/build_deps_macos.sh`,

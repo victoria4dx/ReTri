@@ -200,6 +200,7 @@ endif
 BACKEND_SRC := $(wildcard runtime/nvn/vulkan/*.c) $(wildcard runtime/nvn/vulkan/*.cpp)
 BACKEND_OBJ := $(patsubst runtime/%.cpp,$(B)/rt/%.o,$(patsubst runtime/%.c,$(B)/rt/%.o,$(BACKEND_SRC)))
 BACKEND_OBJ += $(B)/rt/platform/windows_rc.o  # the .exe's icon (Explorer, taskbar)
+BACKEND_OBJ += $(B)/third_party/renhdrum_recomp_bridge.o  # HD Rumble (runtime/hle/hd_rumble.c)
 WINDRES  ?= windres
 IMGUI_OBJ += $(B)/imgui/imgui_impl_vulkan.o
 UIFLAGS  := -x c++ $(OSFLAGS)  # the .mm UI sources are plain C++ apart from __APPLE__ blocks
@@ -419,6 +420,9 @@ $(MINIZ)/.fetched: tools/fetch_miniz.sh
 $(B)/third_party/miniz.o: $(MINIZ)/.fetched
 	@mkdir -p $(dir $@)
 	$(CC) -O2 -g -fno-strict-aliasing -Wno-everything $(OSFLAGS) -c $(MINIZ)/miniz.c -o $@
+$(B)/third_party/renhdrum_recomp_bridge.o: third_party/renhdrum/renhdrum_recomp_bridge.c $(wildcard third_party/renhdrum/*.h)
+	@mkdir -p $(dir $@)
+	$(CC) -O2 -g -fno-strict-aliasing -Wno-everything $(filter-out -DWIN32_LEAN_AND_MEAN,$(OSFLAGS)) $(PATHMAP) -c $< -o $@
 $(B)/rt/zipfile.o: $(MINIZ)/.fetched
 $(B)/rt/zipfile.o: RTFLAGS += -I$(MINIZ)
 # (leiasr.c: SEH around the calls into the 3D display's runtime, which throws C++ exceptions)
@@ -501,6 +505,8 @@ WIN_B    := build/win-release
 WINZIP   := windows-$(if $(filter aarch64,$(WINARCH)),arm64,x64)
 deps-windows:
 	tools/build_deps_windows.sh
+# RENHDRUM_DLL: HD Rumble's library (third_party/renhdrum/README.md), shipped beside the program when it is there
+RENHDRUM_DLL ?= build/renhdrum/renhdrum.dll
 dist:
 	@[ -f build/deps-win/lib/libavcodec.dll.a ] || { echo "make deps-windows first (LGPL FFmpeg)"; exit 1; }
 	@[ -x build/zig/zig.exe ] || { echo "tools/fetch_zig.sh first (the compiler)"; exit 1; }
@@ -524,6 +530,8 @@ dist:
 	cp README.md LICENSE "$(DIST)/"  # (licenses and source links of the bundled components: README "License")
 	if [ -f $(WIN_B)/crashpad_handler.exe ]; then cp licenses/sentry-native.txt "$(DIST)/sentry-native-LICENSE.txt"; fi
 	cp licenses/miniz.txt "$(DIST)/miniz-LICENSE.txt"  # (built in: saves files, the iOS export)
+	if [ -f "$(RENHDRUM_DLL)" ]; then cp "$(RENHDRUM_DLL)" "$(DIST)/renhdrum.dll"; \
+	    cp third_party/renhdrum/LICENSE-MIT "$(DIST)/RenHDrum-LICENSE.txt"; cp third_party/renhdrum/NOTICE "$(DIST)/RenHDrum-NOTICE.txt"; fi
 	cp tools/recomplauncher.json "$(DIST)/"  # (launchers read it next to the program: docs/debug-hooks.md "Command line")
 	PATH="$(CURDIR)/build/deps-win/bin:$$PATH" ldd $(WIN_B)/eowrecomp.exe $$(ls $(WIN_B)/crashpad_handler.exe $(WIN_B)/crashpad_wer.dll 2>/dev/null) | awk '(/ucrt64/ || /clangarm64/ || /deps-win/) && !/vulkan-1/ {print $$3}' | sort -u | \
 	    xargs -I{} cp -u {} "$(DIST)/"

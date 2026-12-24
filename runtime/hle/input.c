@@ -17,6 +17,7 @@
 #include "../settings.h"
 #include "../input_bind.h"
 #include "../rumble.h"
+#include "../hd_rumble.h"
 #include "../led.h"
 #include "../ui/menu.h"
 
@@ -52,6 +53,23 @@ void input_rumble_pulse(uint16_t lo, uint16_t hi, uint32_t ms) {
     atomic_store(&rumble_pulse_until, SDL_GetTicks() + ms);
 }
 
+// A controller playing HD Rumble (runtime/hle/hd_rumble.c) gets the game's values as they come, frequencies included,
+// under the same rules as SDL's rumble: rumble_quiet is what input_rumble_poll last decided.
+static _Atomic bool rumble_quiet = true;
+static uint64_t rumble_hd_ms;  // (UI thread) when a latched value was last sent again
+static void rumble_hd_send(int side, RumbleValue v) {
+    float k = (float)g_settings.rumble_strength / 100.0f;
+    if (!(k > 0 && k < 1)) k = 1;
+    float lo = rumble_amplitude(v.low_amp) / 65535.0f, hi = rumble_amplitude(v.high_amp) / 65535.0f;
+    if (SDL_GetTicks() < atomic_load(&rumble_pulse_until)) {
+        uint32_t p = atomic_load(&rumble_pulse_amp);
+        lo = fmaxf(lo, (float)(p >> 16) / 65535.0f), hi = fmaxf(hi, (float)(p & 0xFFFF) / 65535.0f);
+    }
+    if (!isfinite(v.low_hz) || v.low_hz <= 0) v.low_hz = 160;  // (no value yet: the neutral frequencies)
+    if (!isfinite(v.high_hz) || v.high_hz <= 0) v.high_hz = 320;
+    hd_rumble_send(side, lo * k, v.low_hz, hi * k, v.high_hz);
+}
+
 static void rumble_clear(void) {
     SDL_LockSpinlock(&rumble_lock);
     memset(rumble_values, 0, sizeof rumble_values);
@@ -61,8 +79,10 @@ void input_rumble_send(uint32_t h, const RumbleValue *v) {
     int side = rumble_side(h);
     SDL_LockSpinlock(&rumble_lock);
     if (side < 0) { SDL_UnlockSpinlock(&rumble_lock); return; }
-    if (rumble_allowed) rumble_values[side] = *v;
+    bool take = rumble_allowed;
+    if (take) rumble_values[side] = *v;
     SDL_UnlockSpinlock(&rumble_lock);
+    if (take && !atomic_load(&rumble_quiet) && hd_rumble_active()) rumble_hd_send(side, *v);
 }
 RumbleValue input_rumble_get(uint32_t h) {
     RumbleValue v = {0, 160, 0, 320};
@@ -85,6 +105,7 @@ bool input_rumble_permitted(void) {
     return allowed;
 }
 void input_rumble_poll(void) {
+    hd_rumble_poll();
     uint64_t now = SDL_GetTicks();
     uint64_t last_frame = atomic_load(&rumble_frame_ms);
     uint16_t lo = 0, hi = 0;
@@ -94,6 +115,22 @@ void input_rumble_poll(void) {
     // This watchdog is a host policy, not a duration supplied by the game.
     bool suppress = (now > last_frame && now - last_frame > 250) || !pad || host_test || !g_settings.rumble || menu_is_open() ||
                     !SDL_GetKeyboardFocus();
+    bool was_quiet = atomic_exchange(&rumble_quiet, suppress);
+    if (hd_rumble_active()) {  // (the values went out as the game sent them: here the ones it holds, renewed, and the stop)
+        SDL_LockSpinlock(&rumble_lock);
+        if (suppress) memset(rumble_values, 0, sizeof rumble_values);
+        RumbleValue v[2] = {rumble_values[0], rumble_values[1]};
+        SDL_UnlockSpinlock(&rumble_lock);
+        bool pulse = !suppress && now < atomic_load(&rumble_pulse_until);
+        bool held = v[0].low_amp > 0 || v[0].high_amp > 0 || v[1].low_amp > 0 || v[1].high_amp > 0;
+        if (suppress ? !was_quiet : pulse || (held && now - rumble_hd_ms >= 50)) {
+            if (suppress) atomic_store(&rumble_pulse_until, 0);
+            for (int i = 0; i < 2; i++) rumble_hd_send(i, v[i]);
+            rumble_hd_ms = now;
+        }
+        rumble_last_lo = rumble_last_hi = 0;
+        return;
+    }
     SDL_LockSpinlock(&rumble_lock);
     if (suppress) memset(rumble_values, 0, sizeof rumble_values);
     else if (rumble_allowed) {
@@ -120,7 +157,9 @@ void input_rumble_poll(void) {
 void input_rumble_stop(void) {  // UI thread: also called before normal app exit
     rumble_clear();
     atomic_store(&rumble_frame_ms, 0);
-    if (pad) SDL_RumbleGamepad(pad, 0, 0, 0);
+    atomic_store(&rumble_quiet, true);
+    if (hd_rumble_active()) for (int i = 0; i < 2; i++) hd_rumble_send(i, 0, 160, 0, 320);
+    else if (pad) SDL_RumbleGamepad(pad, 0, 0, 0);
     rumble_last_lo = rumble_last_hi = 0;
 }
 RT_ON_RESET(input_rumble_reset) {
@@ -461,10 +500,11 @@ static void use_pad(SDL_JoystickID id, const char *why) {
     if (!g || g == pad || !pad_usable(g)) return;
     if (pad) {
         led_restore("controller changed");
-        SDL_RumbleGamepad(pad, 0, 0, 0);
+        if (!hd_rumble_active()) SDL_RumbleGamepad(pad, 0, 0, 0);
         rumble_last_lo = rumble_last_hi = 0, rumble_warned = false;  // (the next poll starts it on the new one)
     }
     pad = g;
+    hd_rumble_pad(g);
     LOG("[input] gamepad: %s%s\n", SDL_GetGamepadName(pad), why);
     note_family();
     recompute_pad();
@@ -586,7 +626,8 @@ void input_handle_event(const SDL_Event *e) {
     case SDL_EVENT_GAMEPAD_REMOVED: {
         SDL_Gamepad *g = SDL_GetGamepadFromID(e->gdevice.which);
         if (g && g == pad) {
-            SDL_RumbleGamepad(pad, 0, 0, 0);
+            if (!hd_rumble_active()) SDL_RumbleGamepad(pad, 0, 0, 0);
+            hd_rumble_pad(NULL);  // (before SDL_CloseGamepad: its worker uses the handle)
             pad = NULL;
             led_forget();  // (gone: it shows its own colour when it comes back)
             rumble_clear(); rumble_last_lo = rumble_last_hi = 0; rumble_warned = false;

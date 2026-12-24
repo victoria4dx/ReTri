@@ -25,6 +25,7 @@
 #include "../pace.h"
 #include "../shader_prep.h"
 #include "../interp.h"
+#include "../../hd_rumble.h"
 #include <pthread.h>
 #include <dirent.h>
 #ifdef __ANDROID__
@@ -2228,6 +2229,7 @@ static void quit_step(const char *what, uint64_t *t) {
 void backend_quit(void) {
     static atomic_flag once = ATOMIC_FLAG_INIT;
     if (atomic_flag_test_and_set(&once)) return;
+    hd_rumble_quit();
     static int trace = -1;
     if (trace < 0) trace = getenv("LARECOMP_VK_TRACE") != NULL;
     uint64_t t = plat_now_ns(), t0 = t;

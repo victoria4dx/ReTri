@@ -1,5 +1,6 @@
 // The game's controller follows the gamepad in use (#455 / #456: a two-port adapter is two gamepads, the working
 // controller in port 2). Two SDL virtual gamepads, real SDL events, the real input.c. Never touches a physical pad.
+#define HD_RUMBLE_NONE
 #include <SDL3/SDL.h>
 static void input_reset(void);
 static void input_load_user_mappings(void);
