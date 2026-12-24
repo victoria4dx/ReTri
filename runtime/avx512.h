@@ -22,6 +22,9 @@ uint32_t avx512_max_index(const void *idx, int bytes, uint32_t n, uint32_t resta
 // nvn/tegra.c: block-linear to linear, whole rows of a surface
 void avx512_deswizzle(const uint8_t *src, uint8_t *dst, uint32_t wb, uint32_t hb, uint32_t d, uint32_t bpb, uint32_t bh_log2,
                       uint32_t bd_log2);
+// nvn/stereo.c stereo_patch: the rows (four floats each) whose first number is within tol[j] of want[j] for any j < k,
+// a bit each in hit (n bits, whole words written)
+void avx512_near_rows(const float *rows, uint32_t n, const float *want, const float *tol, int k, uint64_t *hit);
 #else
 static inline bool avx512_on(void) { return false; }
 static inline uint64_t avx512_hash(const uint8_t *p, uint64_t n) { (void)p, (void)n; return 0; }
@@ -30,6 +33,7 @@ static inline uint64_t avx512_merge_words(uint8_t *o, const uint8_t *c, const ui
 static inline uint32_t avx512_max_index(const void *idx, int bytes, uint32_t n, uint32_t restart) { (void)idx, (void)bytes, (void)n, (void)restart; return 0; }
 static inline void avx512_deswizzle(const uint8_t *src, uint8_t *dst, uint32_t wb, uint32_t hb, uint32_t d, uint32_t bpb, uint32_t bh_log2,
                                     uint32_t bd_log2) { (void)src, (void)dst, (void)wb, (void)hb, (void)d, (void)bpb, (void)bh_log2, (void)bd_log2; }
+static inline void avx512_near_rows(const float *rows, uint32_t n, const float *want, const float *tol, int k, uint64_t *hit) { (void)rows, (void)n, (void)want, (void)tol, (void)k, (void)hit; }
 #endif
 
 // Whether two blocks are the same: for the render thread's per-draw compares (tens to hundreds of bytes)

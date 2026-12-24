@@ -28,6 +28,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "../avx512.h"
 #include "../platform.h"
 #include "../rt.h"
 #include "../settings.h"
@@ -216,15 +217,29 @@ static void log_unknown(const float *f, uint32_t rows, uint32_t whole) {
     }
 }
 
+#define POS_TOL(x) (2e-6f * fmaxf(1.0f, fabsf(x)))  // (how close a camera's position elsewhere in the block comes to it)
 bool stereo_patch(const void *src, uint32_t size, uint32_t whole, void *left, void *right) {
-    if (!frame_on || size < 48 || whole > 0x2000) return false;
+    if (!frame_on || size < 48 || size > 0x2000 || whole > 0x2000) return false;
     const float *f = src;
     if (whole < size) whole = size;
     cam_find(f, whole);
     float *out[2] = {left, right};
     bool hit = false;
     uint32_t rows = size / 16;
+    // (AVX-512: 16 rows at once are looked at for a number that begins a matrix or a position; the others are done with)
+    uint64_t cand[0x2000 / 16 / 64];
+    bool wide = avx512_on();
+    if (wide) {
+        float want[CAMS * (M_COUNT + 1)], tol[CAMS * (M_COUNT + 1)];
+        int n = 0;
+        for (int c = 0; c < ncams; c++) {
+            for (int m = 0; m < M_COUNT; m++) want[n] = cams[c].first[m], tol[n++] = cams[c].tol[m];
+            want[n] = cams[c].pos[0], tol[n++] = POS_TOL(cams[c].pos[0]);
+        }
+        avx512_near_rows(f, rows, want, tol, n, cand);
+    }
     for (uint32_t r = 0; r < rows; r++) {
+        if (wide && !(cand[r / 64] >> (r % 64) & 1)) continue;
         const float *q = f + r * 4;
         for (int c = 0; c < ncams; c++) {
             Cam *k = &cams[c];
@@ -240,7 +255,7 @@ bool stereo_patch(const void *src, uint32_t size, uint32_t whole, void *left, vo
                 if (same) found = m;
             }
             bool at = found < 0 && (q[0] != 0 || q[2] != 0);  // its position (worked out from the inverse another way)
-            for (int i = 0; i < 3 && at; i++) at = fabsf(q[i] - k->pos[i]) <= 2e-6f * fmaxf(1.0f, fabsf(k->pos[i]));
+            for (int i = 0; i < 3 && at; i++) at = fabsf(q[i] - k->pos[i]) <= POS_TOL(k->pos[i]);
             if (found < 0 && !at) continue;
             if (!hit) {
                 memcpy(left, src, size);

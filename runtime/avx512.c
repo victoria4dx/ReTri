@@ -140,4 +140,22 @@ AVX512 void avx512_deswizzle(const uint8_t *src, uint8_t *dst, uint32_t wb, uint
         }
     }
 }
+
+// ---- stereo_patch's first look at each row
+AVX512 void avx512_near_rows(const float *rows, uint32_t n, const float *want, const float *tol, int k, uint64_t *hit) {
+    const __m512i four = _mm512_setr_epi32(0, 4, 8, 12, 16, 20, 24, 28, 0, 4, 8, 12, 16, 20, 24, 28);  // (every row's first of two registers)
+    memset(hit, 0, (n + 63) / 64 * sizeof *hit);
+    for (uint32_t r = 0; r < n; r += 16, rows += 64) {
+        uint32_t left = n - r;
+        uint64_t in = left >= 16 ? ~0ull : _bzhi_u64(~0ull, left * 4);  // (a bit per float)
+        __m512 a = _mm512_maskz_loadu_ps((__mmask16)in, rows), b = _mm512_maskz_loadu_ps((__mmask16)(in >> 16), rows + 16);
+        __m512 c = _mm512_maskz_loadu_ps((__mmask16)(in >> 32), rows + 32), d = _mm512_maskz_loadu_ps((__mmask16)(in >> 48), rows + 48);
+        __m512 q = _mm512_shuffle_f32x4(_mm512_permutex2var_ps(a, four, b), _mm512_permutex2var_ps(c, four, d), 0x44);
+        __mmask16 m = 0;
+        for (int j = 0; j < k; j++)
+            m |= _mm512_cmp_ps_mask(_mm512_abs_ps(_mm512_sub_ps(q, _mm512_set1_ps(want[j]))), _mm512_set1_ps(tol[j]), _CMP_LE_OQ);
+        if (left < 16) m &= (__mmask16)((1u << left) - 1);
+        hit[r / 64] |= (uint64_t)m << (r & 63);
+    }
+}
 #endif

@@ -157,6 +157,28 @@ static void test_deswizzle(void) {
     }
 }
 
+static void test_near_rows(void) {
+    if (!have) return;
+    for (int i = 0; i < 6000; i++) {
+        uint32_t n = i < 200 ? (uint32_t)i : rnd(513);
+        int k = (int)rnd(43);
+        float want[43], tol[43], *q = (float *)(((uintptr_t)place(A, n * 16ull + 16) + 15) & ~15ull);
+        if (rnd(3) == 0) q = (float *)(A + AREA - n * 16ull);
+        static const float some[] = {0, 1, -1, 0.5f, 1e-9f, 1.0000001f, 1e30f};
+        for (int j = 0; j < k; j++) want[j] = rnd(2) ? some[rnd(7)] : (float)rnd(1000) / 7, tol[j] = rnd(4) ? 2e-6f : 0;
+        for (uint32_t r = 0; r < n * 4; r++) q[r] = rnd(2) ? some[rnd(7)] : (float)rnd(1000) / 7;
+        for (uint32_t r = 0; r < n / 20; r++) q[rnd(n) * 4] = __builtin_nanf("");
+        uint64_t hit[9];
+        memset(hit, 0xEE, sizeof hit);
+        avx512_near_rows(q, n, want, tol, k, hit);
+        for (uint32_t r = 0; r < (n + 63) / 64 * 64; r++) {
+            bool w = false;
+            for (int j = 0; j < k && r < n; j++) w |= __builtin_fabsf(q[r * 4] - want[j]) <= tol[j];
+            CHECK((hit[r / 64] >> (r % 64) & 1) == w, "row %u of %u, %d numbers looked for", r, n, k);
+        }
+    }
+}
+
 static double now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + t.tv_nsec / 1e9; }
 static void bench(void) {
     static volatile uint64_t sink;
@@ -185,6 +207,7 @@ int main(int argc, char **argv) {
     test_merge();
     test_max_index();
     test_deswizzle();
+    test_near_rows();
     printf("OK (%s)\n", have ? "AVX-512 and plain" : "plain only: no AVX-512 here");
     return 0;
 }
