@@ -123,7 +123,7 @@ static void save_png(id<MTLTexture> tex, const char *path) {
 // test build (a pre-release for a few players to try a fix) is test-<name>: the start screen says "Test build <name>",
 // and it previews LARECOMP_TEST_OF - the update check offers that release (or a later one) as soon as it's out, so its
 // players move to it.
-#define LARECOMP_VERSION "v0.3.0"
+#define LARECOMP_VERSION "test-3d-hdrumble-avx512"
 #define LARECOMP_TEST_OF "v0.3.0"
 // Experimental builds (the retired experimental.yml set these; Experimental moved to nightly): the build's time (YYYYMMDDHHMM, UTC; 0: not an
 // experimental build). They only look for a newer experimental build of their own platform, never a normal release.
@@ -170,8 +170,8 @@ extern "C" const char *larecomp_version(void) { return LARECOMP_VERSION; }  // (
 // v0.<n>.<m> the same as beta_<n>.<m>; other tags (the alpha_* ones) are ignored. (Beta 5 and earlier only know
 // beta_<n>: they never offer a hotfix; builds before Beta 5.3 don't know v0.<n>.<m> either.) Offline / no curl /
 // anything unexpected: nothing is shown.
-#define RELEASES_URL "https://api.github.com/repos/peiikai/ReTri/releases?per_page=100"
-#define RELEASE_PAGE "https://github.com/peiikai/ReTri/releases/tag/"
+#define RELEASES_URL "https://api.github.com/repos/victoria4dx/ReTri/releases?per_page=100"
+#define RELEASE_PAGE "https://github.com/victoria4dx/ReTri/releases/tag/"
 
 #include "update_notes.h"  // tag_rank, tag_label; the update dialog's changelog
 #include "update.h"
