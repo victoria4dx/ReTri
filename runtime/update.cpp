@@ -2,9 +2,13 @@
 // the swap and its journal).
 #include "update.h"
 
+const char *const update_why_undo = "an update didn't finish: the next start undoes it";
+const char *const update_why_busy = "another copy of the game is finishing an update";
+
 #if !LARECOMP_SELF_UPDATE
 void update_boot(void) {}
 void update_reached_start_screen(void) {}
+void update_release_lock(void) {}
 int update_available(const char **why) { if (why) *why = "not on this platform"; return 0; }
 void update_start(const char *, const char *, long long) {}
 void update_cancel(void) {}
@@ -15,9 +19,12 @@ void update_restart(void) {}
 #include <errno.h>
 #include <math.h>
 #include <pthread.h>
+#include <limits.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include <atomic>
+#include <chrono>
 #include <string>
 
 #include "platform.h"
@@ -25,7 +32,10 @@ void update_restart(void) {}
 #ifdef _WIN32
 #include "zipfile.h"
 #else
+#include <fcntl.h>
+#include <sys/file.h>
 #include <sys/stat.h>
+#include <unistd.h>
 #endif
 
 extern "C" const char *larecomp_version(void);  // runtime/ui/launcher.mm (LARECOMP_VERSION)
@@ -56,6 +66,16 @@ static bool app_location(std::string *dir, std::string *appimage_name, const cha
 #else
     const char *a = getenv("APPIMAGE");
     if (!a || a[0] != '/') { if (why) *why = "not run as an AppImage"; return false; }
+    // $APPIMAGE and $APPDIR are inherited: a build started from another AppImage's process tree (the tarball, a
+    // build from source) has them too. Only the AppImage's own program, inside its mounted $APPDIR, may replace it.
+    const char *d = getenv("APPDIR");
+    char exe[1100], rd[PATH_MAX], re[PATH_MAX];
+    size_t n;
+    if (!d || !*d || !plat_exe_path(exe, sizeof exe) || !realpath(d, rd) || !realpath(exe, re) ||
+        strncmp(re, rd, n = strlen(rd)) || (re[n] != '/' && rd[n - 1] != '/')) {
+        if (why) *why = "not run from this AppImage";
+        return false;
+    }
     std::string p = a;
     size_t sl = p.rfind('/');
     *dir = sl == 0 ? "/" : p.substr(0, sl);
@@ -75,11 +95,115 @@ static void end_process(void) {
 // ---- start and start screen
 static void restart_app(const std::string &dir, const std::string &appimage_name);
 
+// One copy at a time looks after an update: a second copy started while the first is between its first start and
+// the start screen would take that for a new version that never got there and roll back under the running one. The
+// first takes <app>/.eowrecomp-update.lock (held until it ends, or until it starts the new version: restart_app);
+// a copy that finds it held leaves the update alone. The copy that downloads and swaps takes it too (update_thread),
+// so one started during the swap doesn't restore under it. Where the lock can't be made at all (a folder it can't
+// write), nothing changes from before. On Windows the file is opened shared and the lock is a byte range past its
+// end (LockFileEx, like flock): a sync client or a scan that opens the file is not taken for another copy.
+#ifdef _WIN32
+static HANDLE g_instance = INVALID_HANDLE_VALUE;
+#else
+static int g_instance = -1;
+#endif
+static pthread_mutex_t g_instance_lock = PTHREAD_MUTEX_INITIALIZER;  // (the update thread and the main thread use it)
+#ifdef _WIN32
+static bool g_instance_valid(void) { return g_instance != INVALID_HANDLE_VALUE; }
+#else
+static bool g_instance_valid(void) { return g_instance >= 0; }
+#endif
+#ifdef _WIN32
+// (unlocked before the close: Windows lets go of a closed handle's locks in its own time, and the next start may be
+//  looking for it right then)
+static void instance_unlock_close(void) {
+    OVERLAPPED ov = {};
+    ov.OffsetHigh = 0x40000000;
+    UnlockFileEx(g_instance, 0, 1, 0, &ov);
+    CloseHandle(g_instance), g_instance = INVALID_HANDLE_VALUE;
+}
+#endif
+// Set when this process's own update took the lock (update_thread): the start screen leaves it alone then
+static std::atomic<bool> g_update_took_lock{false};
+static bool another_copy_has_it_locked(const std::string &dir);
+static bool another_copy_has_it(const std::string &dir) {
+    pthread_mutex_lock(&g_instance_lock);
+    bool r = another_copy_has_it_locked(dir);
+    pthread_mutex_unlock(&g_instance_lock);
+    return r;
+}
+static bool another_copy_has_it_locked(const std::string &dir) {
+    std::string f = upd_join(dir, UPD_LOCK);
+#ifdef _WIN32
+    if (g_instance != INVALID_HANDLE_VALUE) return false;
+    wchar_t w[1100];
+    if (!MultiByteToWideChar(CP_UTF8, 0, f.c_str(), -1, w, 1100)) return false;
+    g_instance = CreateFileW(w, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                             NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_HIDDEN, NULL);
+    if (g_instance == INVALID_HANDLE_VALUE) return false;
+    OVERLAPPED ov = {};
+    ov.OffsetHigh = 0x40000000;  // (a byte no reader touches: the lock blocks other locks, not reads)
+    if (LockFileEx(g_instance, LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &ov)) return false;
+    bool held = GetLastError() == ERROR_LOCK_VIOLATION;
+    CloseHandle(g_instance), g_instance = INVALID_HANDLE_VALUE;
+    return held;
+#else
+    if (g_instance >= 0) return false;
+    g_instance = open(f.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0644);
+    if (g_instance < 0) return false;
+    if (flock(g_instance, LOCK_EX | LOCK_NB) == 0) return false;
+    bool held = errno == EWOULDBLOCK;
+    close(g_instance), g_instance = -1;
+    return held;
+#endif
+}
+// Whether another copy holds the lock now, without keeping it (a quick try, let go at once when it's free). The
+// answer is kept 2 s: the start screen asks every frame, and a copy starting in the instant it's tried sees it held
+static bool lock_held_elsewhere(const std::string &dir) {
+    static std::string last_dir;
+    static bool last_held;
+    static std::chrono::steady_clock::time_point last_at;
+    auto now = std::chrono::steady_clock::now();
+    pthread_mutex_lock(&g_instance_lock);
+    bool mine = g_instance_valid(), held = false;
+    if (!mine && dir == last_dir && now - last_at < std::chrono::seconds(2)) held = last_held;
+    else if (!mine) {
+        held = another_copy_has_it_locked(dir);
+#ifdef _WIN32
+        if (g_instance != INVALID_HANDLE_VALUE) instance_unlock_close();
+#else
+        if (g_instance >= 0) close(g_instance), g_instance = -1;
+#endif
+        last_dir = dir, last_held = held, last_at = now;
+    }
+    pthread_mutex_unlock(&g_instance_lock);
+    return held;
+}
+static void instance_release(void) {
+    pthread_mutex_lock(&g_instance_lock);
+#ifdef _WIN32
+    if (g_instance != INVALID_HANDLE_VALUE) instance_unlock_close();
+#else
+    if (g_instance >= 0) close(g_instance), g_instance = -1;
+#endif
+    pthread_mutex_unlock(&g_instance_lock);
+}
+// A swap that failed and couldn't be put back: its work folder (old/ and the journal) waits for the next start to undo
+// it, and another try would delete that (update_thread starts by clearing the work folder). Update stays off till then;
+// also when the start's own undo couldn't finish (update_boot: the journal is still there).
+static std::atomic<bool> g_undo_pending{false};
+
+void update_release_lock(void) { instance_release(); }
+
 void update_boot(void) {
     std::string dir, name;
     if (!app_location(&dir, &name, NULL)) return;
     UpdPaths p{dir};
     if (!upd_exists(p.work())) return;
+    if (another_copy_has_it(dir)) {
+        fprintf(stderr, "[update] another copy is running from this folder: it looks after the update\n");
+        return;
+    }
     int r = upd_boot(p, larecomp_version());
     if (r == UPD_BOOT_RESTORED) {
         fprintf(stderr, "[update] the update didn't finish or the new version never reached the start screen: the "
@@ -90,22 +214,62 @@ void update_boot(void) {
     } else if (r == UPD_BOOT_OTHER_VERSION) {
         fprintf(stderr, "[update] an installed update isn't the version running (%s): its old files are removed\n",
                 larecomp_version());
+    } else {
+        UpdJournal j;
+        if (upd_read_journal(p, &j) && (j.state == "swapping" || j.state == "started")) {
+            g_undo_pending = true;
+            fprintf(stderr, "[update] an unfinished update couldn't be undone yet (a file in use?): Update stays off, the "
+                            "next start tries again\n");
+        }
     }
 }
 
 void update_reached_start_screen(void) {
-    static bool once;
-    if (once) return;
-    once = true;
+    // (done once it's decided; a copy that found the lock held by another tries again at its next start screen: the
+    //  game booting after the start screen, or a "Title screen" reboot)
+    static bool done;
+    if (done) return;
     std::string dir, name;
-    if (!app_location(&dir, &name, NULL)) return;
+    if (!app_location(&dir, &name, NULL)) { done = true; return; }
     UpdPaths p{dir};
-    if (upd_exists(p.work())) upd_commit(p);
+    // (the undo update_boot couldn't finish: the work folder stays for the next start)
+    if (g_undo_pending || !upd_exists(p.work())) { done = true; return; }
+    if (g_update_took_lock) { done = true; return; }  // (this copy's own update: the lock is its own, till it restarts)
+    // (ours already from update_boot, or taken now: a copy that held it at this one's start may have ended since,
+    //  before its start screen, and this copy keeps the update for it)
+    if (another_copy_has_it(dir)) return;
+    done = true;
+    UpdJournal j;
+    bool have = upd_read_journal(p, &j);
+    // Only the version the update installed keeps it: a copy of the old version that was started before the update
+    // and reaches its start screen now must not commit a new version that never got there. "installed" for this
+    // version: it started while another copy held the lock (update_boot left the journal alone) and got here
+    bool ours = !have || j.version == larecomp_version();
+    if (ours || (j.state != "started" && j.state != "installed")) {
+        if (ours && have && j.state == "installed") upd_set_state(p, "started");
+        upd_commit(p);
+    }
+    // Not kept (another version's, swapping, or the journal couldn't be marked): the lock goes. Held, the version
+    // that keeps it would find "another copy" at its start and its start screen, and the next start after this copy
+    // ends would put back a version that ran fine
+    if (upd_exists(p.work())) instance_release();
 }
 
 int update_available(const char **why) {
+    if (g_undo_pending) { if (why) *why = update_why_undo; return 0; }
     std::string dir, name;
     if (!app_location(&dir, &name, why)) return 0;
+    {   // (another copy's: it failed and couldn't put it back, it's swapping, it's restarting into the new version
+        //  (installed), or it's between its first start and the start screen)
+        UpdPaths p{dir};
+        UpdJournal j;
+        if (upd_exists(p.work()) && upd_read_journal(p, &j) &&
+            (j.state == "swapping" || j.state == "started" || j.state == "installed")) {
+            // (that copy still running, or the new version about to start: nothing to undo, it finishes by itself)
+            if (why) *why = j.state == "installed" || lock_held_elsewhere(dir) ? update_why_busy : update_why_undo;
+            return 0;
+        }
+    }
     if (!upd_dir_writable(dir)) { if (why) *why = "the app's folder isn't writable"; return 0; }
 #ifndef _WIN32
     if (access((dir + "/" + name).c_str(), W_OK) != 0) { if (why) *why = "the AppImage isn't writable"; return 0; }
@@ -175,6 +339,11 @@ static void *update_thread(void *arg) {
         set_status(UPDATE_FAILED, g_cancel ? std::string("Cancelled.") : why);
         return (void *)NULL;
     };
+    if (another_copy_has_it(g_dir)) {  // (theirs: leave the work folder alone, it may be mid-update)
+        set_status(UPDATE_FAILED, "Another copy of the game is running from this folder. Close it, then try again.");
+        return NULL;
+    }
+    g_update_took_lock = true;
     upd_remove_tree(p.work());  // (an earlier attempt's leftovers)
     if (upd_mkdir(p.work().c_str()) != 0) return fail("Can't write in the app's folder.");
     const char *base = getenv("LARECOMP_UPDATE_URL");
@@ -239,8 +408,12 @@ static void *update_thread(void *arg) {
     set_status(UPDATE_RUNNING, "Installing");
     if (!upd_swap(p, files, m.version, larecomp_version(), &why)) {
         UpdJournal j;
-        if (upd_read_journal(p, &j)) upd_restore(p, j);  // (back to how it was)
-        return fail("The update couldn't be installed (" + why + "). Nothing was changed.");
+        if (!upd_read_journal(p, &j) || upd_restore(p, j))  // (back to how it was)
+            return fail("The update couldn't be installed (" + why + "). Nothing was changed.");
+        // couldn't put it all back: the work folder (old/ and the journal) stays for the next start to finish it
+        g_undo_pending = true;
+        set_status(UPDATE_FAILED, "The update couldn't be installed (" + why + "). Start the game again to undo it.");
+        return (void *)NULL;
     }
     remove(dl.c_str());
     upd_remove_tree(p.new_dir());
@@ -301,20 +474,24 @@ static void fresh_launch_env(void) {
 static void restart_app(const std::string &dir, const std::string &appimage_name) {
     if (getenv("LARECOMP_UPDATE_NO_RESTART")) { fprintf(stderr, "[update] not restarting (test)\n"); fflush(stderr); end_process(); }
     fflush(stdout), fflush(stderr);
+    instance_release();  // (the new start must find the lock free: this process ends right after)
 #ifdef _WIN32
     (void)appimage_name;
     char exe[1100];
     std::string path = getenv("LARECOMP_UPDATE_APP") || !plat_exe_path(exe, sizeof exe) ? dir + "/eowrecomp.exe" : exe;
     std::string cmd = "\"" + path + "\"";
-    wchar_t wpath[1100], wcmd[1200];
+    wchar_t wpath[1100], wcmd[1200], wdir[1100];
     MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, wpath, 1100);
     MultiByteToWideChar(CP_UTF8, 0, cmd.c_str(), -1, wcmd, 1200);
+    // (started in the app's folder, as from Explorer: the current folder may be the data folder, where an extracted/
+    //  would put the new start in dev mode - rt_paths_restart does the same)
+    bool have_dir = MultiByteToWideChar(CP_UTF8, 0, dir.c_str(), -1, wdir, 1100) != 0;
     fresh_launch_env();
     STARTUPINFOW si = {};
     si.cb = sizeof si;
     PROCESS_INFORMATION pi;
     // (started on its own, not waited for: this process ends now, so nothing keeps the old files open)
-    if (CreateProcessW(wpath, wcmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) {
+    if (CreateProcessW(wpath, wcmd, NULL, NULL, FALSE, 0, NULL, have_dir ? wdir : NULL, &si, &pi)) {
         CloseHandle(pi.hThread), CloseHandle(pi.hProcess);
         end_process();
     }

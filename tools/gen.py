@@ -507,14 +507,15 @@ OPTNONE = {}
 
 
 def write_if_changed(path, text):
-    """Leaves unchanged chunks untouched so make only recompiles what a patch affected."""
+    """Leaves unchanged chunks untouched so make only recompiles what a patch affected. Always LF line ends, as
+    runtime/gen/ writes: on Windows text mode wrote CRLF, so test_gen_cpp.py's byte compare failed on every file."""
     try:
-        with open(path) as f:
+        with open(path, newline='') as f:
             if f.read() == text:
                 return
     except FileNotFoundError:
         pass
-    with open(path, 'w') as f:
+    with open(path, 'w', newline='\n') as f:
         f.write(text)
 
 
@@ -904,6 +905,7 @@ def main():
         chunks = by_size()
     nchunks = done = 0
     firsts = []
+    costs = []  # (each file's `case`s: compile_order.txt below)
     for fns in chunks:
         body, refs = [], set()
         for a, lines, r in fns:
@@ -919,6 +921,7 @@ def main():
         text += [f'void {sanitize(hle[a])}(Cpu *c);\n' for a in sorted(set(hle) & {a for a, _, _ in fns})]
         text += ['\n'.join(body), '\n']
         write_if_changed(path, ''.join(text))
+        costs.append((''.join(text).count('case '), f'{args.name}/{args.name}_{nchunks:03d}'))
         nchunks += 1
         # (the start screen's setup reads these for its progress bar: runtime/gamebuild.c)
         print(f'{args.name}: progress {done}/{len(order)} files {nchunks}', file=sys.stderr, flush=True)
@@ -948,6 +951,10 @@ def main():
             f.write('__attribute__((weak, visibility("default"))) void lasgame_set_guest_base(uint64_t gb) '
                     '{ lasgame_gb = gb; }\n')
         write_if_changed(os.path.join(args.outdir, f'{args.name}_table.c'), f.getvalue())
+    # The files by expected compile time, slowest first ("<cases> <module>/<file>"): the `case`s of the every-instruction
+    # dispatch switches (functions with a jump table) are most of it. The Makefile compiles in this order.
+    costs.sort(key=lambda c: -c[0])
+    write_if_changed(os.path.join(args.outdir, 'compile_order.txt'), ''.join(f'{n} {f}\n' for n, f in costs))
     if args.name == 'main':  # (what this code was generated from: the Makefile's game code library id, GAMELIB_BUILD_ID)
         write_if_changed(os.path.join(args.outdir, 'main_build_id.txt'),
                          (game_addresses.game_build(m.nso.build_id)['build_id'] if args.game != 'la' else

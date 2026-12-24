@@ -25,7 +25,7 @@ enum { TIMER_POS_LEFT = 0, TIMER_POS_RIGHT = 1 };  // the run timer's corner (bo
 // the game picks its text language from it, as it would from the Switch's own system setting, and the menus follow it
 // too (runtime/ui/i18n.mm). LANG_AUTO follows the host's language (macOS / Windows: the user's preferred languages;
 // Linux: $LC_ALL / $LC_MESSAGES / $LANG); the rest are the codes of the languages the game has text for.
-enum { LANG_AUTO = 0, N_LANGUAGES = 15 };
+enum { LANG_AUTO = 0, N_LANGUAGES = 16 };
 extern const char *const g_language_codes[N_LANGUAGES];  // what the game is told: "ja", "en-US", "es", ...
 extern const char *const g_language_names[N_LANGUAGES];  // ("Auto", "Japanese", ..., "Spanish")
 extern const char *const g_language_endonyms[N_LANGUAGES];  // each in its own language, for the menu ("日本語", "Deutsch")
@@ -55,10 +55,14 @@ typedef struct {
     bool movie_audio;
     bool powerup_music;  // Guardian Acorn / Piece of Power music (hle/powerup_music.c)
     bool menu_sounds;    // ReTri's own menu sounds (runtime/menu_sfx.c)
+    bool bloom;          // Echoes of Wisdom's glow around bright lights (off: runtime/nvn/output_scale.c renderer_bloom_off)
     bool frame_interp;   // Frame Generation: extra images between the game's frames (runtime/nvn/interp.c)
     bool metal_hud;      // macOS: Apple's Metal Performance HUD over the game (runtime/nvn/metal.m metal_hud_apply)
     int show_fps;        // FPS_*: the frame rate counter's corner (FPS_OFF: none)
     int fps_corner;      // FPS_* (not off): the corner Show FPS goes back to when turned on (the menu's Position row)
+    bool skip_menu;      // Interface > Skip ReTri Menu: launching goes straight into the game (ui/launcher.mm)
+    bool notify_devices; // Interface > Notifications: a pop-up when a controller connects / disconnects (ui/notice.mm)
+    bool discord_presence; // Interface: Discord Rich Presence, "Playing ReTri" on Discord (runtime/discord.c)
     bool fps_advanced;   // Show advanced information: the frame rate counter as a developer overlay (menu.mm perf_overlay)
     int dpad_mode;       // DPAD_*: what the d-pad (and arrow keys) do in play: nothing, items (runtime/hle/dpad_items.c), move Link
     bool rumble;         // controller vibration from the game (runtime/hle/input.c)
@@ -82,9 +86,10 @@ typedef struct {
     // runtime/ui/pad_nav.mm). Never depends on the pad's type or the Button icons setting. (ini: face_buttons_by_label)
     bool face_by_label;
     bool aspect_asked;   // the start screen's one-time "authentic 16:9 or unlocked?" question was answered
-    bool menu_tip_seen;  // the start screen's one-time "how to open the menu" note was shown (first PLAY ever)
     bool driver_note_seen;  // Android: the start screen's one-time "use a Turnip package" note (Qualcomm's own driver)
     bool onedrive_kept;  // the start screen's OneDrive warning (Windows) was answered with Keep here
+    int crash_reports;   // send crash reports (runtime/crashreport.h): -1 not asked yet, 0 no, 1 yes
+    bool desktop_asked;  // Linux AppImage: the start screen's one-time "add ReTri to your app menu?" was answered
     // cheats (runtime/ui/cheats.mm), applied every frame while a save is loaded
     bool cheat_hearts;   // health kept full
     bool cheat_ammo;     // bombs / arrows / magic powder kept full (for the bags Link owns)

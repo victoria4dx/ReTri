@@ -14,7 +14,8 @@
 //               is on them (their icons: the live save's items word and X / Y slots)
 //   title       (not in play: the opening, the title, the file select) a tap anywhere: skips the opening, presses L + R
 //               on the title, on the file select puts the cursor on the file tapped (file_select_jump) and confirms,
-//               then confirms its "load this file?"; the stick, A and B are there too
+//               then confirms its "load this file?"; the stick, A and B are there too. EoW: its title (a tap: A) and its
+//               file list (a tap on a file: the cursor stepped there, then A), seen from what they draw (texpatch.c)
 //   items page  (Plus) the stick, A, B "back", X / Y "equip", L / R, Plus / Minus; a tap on an item moves the game's
 //               cursor straight there (one d-pad press, its move sent to that cell: inventory_items_jump)
 //   map pages   (Minus, a dungeon's map) the stick, A, B "back", L / R, Plus / Minus
@@ -25,7 +26,8 @@
 // A B X Y, L R ZL ZR, Plus / Minus and a D-pad (the echo list, accessories) - from the moment the game runs, with
 // the Switch letters on them; nothing reads LA's save. A drag on the game's screen pans the camera (the right stick,
 // C_PAN). They take the look of the inventory screen's background (eow_disc), laid out as LA's; Y and X show the echo
-// or item on the HUD's Y / X buttons (texpatch_eow_slot_icon: the icons the HUD draws).
+// or item on the HUD's Y / X buttons, and in Swordfighter Form Y / X / A its three (texpatch_eow_slot_icon: the icons
+// the HUD draws).
 // A quick tap still reaches the game (a button is held at least 80 ms). LARECOMP_TOUCH_SHOW_INPUT=1 (videos, tests):
 // scripted input (LARECOMP_INPUT) lights the buttons and moves the stick as a thumb would.
 #include <SDL3/SDL.h>
@@ -37,6 +39,7 @@
 
 #include "imgui.h"
 #include "../plastic.h"
+#include "../i18n.h"
 #include "../../game_addresses.h"
 
 extern "C" {
@@ -52,6 +55,7 @@ bool map_page_shown(void);           // runtime/ui/pause_pages.mm
 bool dgnmap_shown(void);
 bool pause_menu_shown(void);         // runtime/ui/pause_pages.mm
 int texpatch_title_screen(void);     // runtime/nvn/texpatch.c
+int texpatch_eow_files(float *ys, int max, float *cursor_y);
 const char *texpatch_eow_slot_icon(int slot);
 int texpatch_ui_rgba_list(const char *const *names, int n, uint8_t **out, int *w, int *h);
 extern int g_start_screen;           // runtime/hle/warp.c
@@ -340,17 +344,117 @@ static int file_at(float x, float y) {
 }
 // The file select's "load this file?" is up: a file was tapped and the file select is still shown
 static bool g_file_picked;
+static double g_file_picked_at;  // (EoW: when its A went; still on the file list well after, the A didn't take)
 extern "C" void file_select_jump(int file);  // runtime/ui/pause_pages.mm
+// EoW's file list: a tap steers the game's cursor to the height tapped, one d-pad press at a time, each checked (the
+// cursor or the list moved, and settled) before the next, and A once the cursor is on it. The cursor's place is the
+// file's own; the files' windows only tell where the list is (a filled file's window reports a place ~110 under its
+// middle, an empty one's its middle: RP5 / RP6, 2026-12-22).
+static bool g_eow_stepping, g_eow_waiting, g_eow_pressing;
+static int g_eow_dir, g_eow_presses;  // (the last press's way: 1 down, -1 up; presses so far)
+static uint64_t g_eow_bits;
+static double g_eow_until, g_eow_deadline;
+static float g_eow_cy0, g_eow_top0, g_eow_cy_last, g_eow_top_last;
+static float g_eow_target, g_eow_target_top;  // (the height tapped, and the top file's then: where it is now)
+#define EOW_ON_FILE 130.0f  // (the cursor this near the height: on that file; files ~275 apart)
 
 // What the game shows before play, from what it draws: 1 the title, 2 the file select, 0 else (a movie, loading)
 static int title_screen(void) {
     int s = texpatch_title_screen();
-    if (s != 2) g_file_picked = false;
+    if (s != 2) g_file_picked = false, g_eow_stepping = false;
+    else if (eow() && g_file_picked && !g_eow_stepping && now_s() - g_file_picked_at > 1.5) g_file_picked = false;
     return s;
+}
+
+// EoW's file list: a tap on it (across the files, between the top one's and the bottom one's places, with room for
+// a file's height) starts the steering. Nothing when the cursor or the files aren't seen.
+static void eow_file_tap(float x, float y) {
+    float u, v, ys[16], cy;
+    page_at(x, y, &u, &v);
+    float lx = u * 1080, ly = (0.5f - v) * 1080;  // (layout units: the page is 1080 high, y up, 0 in the middle)
+    int n = texpatch_eow_files(ys, 16, &cy);
+    bool on = fabsf(lx) <= 760 && n > 0 && !isnan(cy) && ly <= fmaxf(ys[0], cy) + 200 && ly >= fminf(ys[n - 1], cy) - 200;
+    static int nlog;
+    if (nlog++ < 16) {
+        char at[96] = "";
+        for (int i = 0; i < n && i < 8; i++) snprintf(at + strlen(at), sizeof at - strlen(at), " %.0f", ys[i]);
+        LOG("[touch] EoW file tap at (%.0f, %.0f): %d files (at%s), cursor %.0f: %s\n", lx, ly, n, at, cy, on ? "steering" : "not on the list");
+    }
+    if (!on) return;
+    seq_start();  // (nav_tick: eow_file_step)
+    g_eow_stepping = true, g_eow_waiting = g_eow_pressing = false, g_eow_dir = 0, g_eow_presses = 0, g_eow_until = 0;
+    g_eow_deadline = now_s() + 0.7, g_eow_cy_last = g_eow_top_last = NAN;
+    g_eow_target = ly, g_eow_target_top = ys[0];
+    g_file_picked = true, g_file_picked_at = now_s();
+}
+
+static void eow_file_stop(const char *why, float cy, float want_y) {
+    LOG("[touch] EoW file tap: %s (cursor %.0f, wanted %.0f, %d presses): stopped\n", why, cy, want_y, g_eow_presses);
+    g_eow_stepping = false, g_file_picked = false;
+}
+
+// (each frame, from nav_tick) the presses for a tapped EoW file: the d-pad bits to hold now
+static uint64_t eow_file_step(double t) {
+    if (!g_eow_stepping) return 0;
+    float ys[16], cy;
+    int n = texpatch_eow_files(ys, 16, &cy);
+    float top = n > 0 ? ys[0] : NAN;
+    // (settled: where the cursor and the list are drawn hasn't changed since the frame before)
+    bool settled = !isnan(cy) && fabsf(cy - g_eow_cy_last) < 4 && (isnan(top) || fabsf(top - g_eow_top_last) < 4);
+    g_eow_cy_last = cy, g_eow_top_last = top;
+    if (g_eow_pressing) {
+        if (t < g_eow_until) return g_eow_bits;
+        g_eow_pressing = false, g_eow_until = t + 0.06;  // (let go between presses: the game moves on each new press)
+        if (g_eow_bits == BIT(BTN_A)) g_eow_stepping = false, g_file_picked_at = t;
+        return 0;
+    }
+    if (t < g_eow_until) return 0;
+    float want_y = g_eow_target + (isnan(top) || isnan(g_eow_target_top) ? 0 : top - g_eow_target_top);  // (scrolled)
+    if (t > g_eow_deadline) {  // (the game didn't take a press - the list's end - or the cursor wasn't seen)
+        eow_file_stop("no move", cy, want_y);
+        return 0;
+    }
+    if (!settled) return 0;
+    if (g_eow_waiting) {  // (the last press: the cursor moved a file's height, or the list scrolled under it)
+        bool moved = fabsf(cy - g_eow_cy0) > 150, scrolled = !isnan(top) && !isnan(g_eow_top0) && fabsf(top - g_eow_top0) > 150;
+        if (!moved && !scrolled) return 0;
+        g_eow_waiting = false;
+        if (moved && (g_eow_cy0 - cy > 0 ? 1 : -1) != g_eow_dir) {  // (the other way: the list wrapped round)
+            eow_file_stop("wrapped", cy, want_y);
+            return 0;
+        }
+    }
+    if (fabsf(cy - want_y) <= EOW_ON_FILE) g_eow_bits = BIT(BTN_A);  // (on the file tapped)
+    else {
+        int dir = want_y < cy ? 1 : -1;  // (y up: lower is down)
+        if ((g_eow_dir && dir != g_eow_dir) || g_eow_presses >= 15) {  // (past it: a gap between files)
+            eow_file_stop("passed it", cy, want_y);
+            return 0;
+        }
+        // a file that way to go to: above, a window over the cursor (a filled file's reports ~110 under its middle,
+        // the next file's middle is ~222 on); below, one well under it (not the cursor's own filled window, ~110 under)
+        bool file_that_way = false;
+        for (int i = 0; i < n && !file_that_way; i++) file_that_way = dir < 0 ? ys[i] > cy + 60 : ys[i] < cy - 150;
+        if (!file_that_way) {  // (past the list's end: no press, so no wrapping round)
+            eow_file_stop("no file that way", cy, want_y);
+            return 0;
+        }
+        g_eow_dir = dir, g_eow_presses++;
+        g_eow_bits = dir > 0 ? BIT(BTN_DOWN) : BIT(BTN_UP);
+        g_eow_waiting = true, g_eow_cy0 = cy, g_eow_top0 = top;
+    }
+    g_eow_deadline = t + 0.8;
+    g_eow_pressing = true, g_eow_until = t + 0.10;
+    return g_eow_bits;
 }
 
 static void title_tap(float x, float y) {
     int s = title_screen();
+    if (eow()) {  // (the title: A; the file list: the file tapped)
+        if (s == 2 && !g_file_picked) eow_file_tap(x, y);
+        else if (s == 1) g_eow_stepping = false, seq_start(), seq_add(BIT(BTN_A), 0.10f, 0.05f);
+        return;
+    }
     if (s == 1) {  // the title: L + R
         seq_start();
         seq_add(BIT(BTN_L) | BIT(BTN_R), 0.12f, 0.10f);
@@ -385,6 +489,7 @@ static void nav_tick(void) {
         }
         if (g_seq_pressing && g_seq_i < g_seq_n) nav |= g_seq[g_seq_i].bits;
     }
+    if (eow()) nav |= eow_file_step(t);
     int want = g_item_target.load(), cur = want >= 0 ? inventory_items_cursor() : -1;
     if (want >= 0 && (cur < 0 || cur == want)) g_item_target = -1, phase_bits = 0;
     else if (want >= 0) {
@@ -551,7 +656,7 @@ static bool handle(const SDL_Event *e, bool *toggle_menu) {
     if (menu_input_captured() || !touch_visible()) { release_all(); return false; }  // (the menu takes touches)
     if (e->type == SDL_EVENT_FINGER_DOWN) {
         int c = hit(x, y);
-        if (c < 0 && eow() && in_game()) {  // (EoW: the camera)
+        if (c < 0 && eow() && in_game() && g_ctx.load() != X_TITLE) {  // (EoW: the camera)
             if (slot < 0) for (int i = 0; i < MAX_FINGERS && slot < 0; i++) if (g_fingers[i].ctl < 0) slot = i;
             if (slot >= 0) g_fingers[slot].id = e->tfinger.fingerID, g_fingers[slot].ctl = C_PAN, g_pan_x = x, g_pan_y = y;
             return true;
@@ -566,7 +671,7 @@ static bool handle(const SDL_Event *e, bool *toggle_menu) {
         if (slot < 0) return true;
         g_fingers[slot].id = e->tfinger.fingerID, g_fingers[slot].ctl = c;
         if (c > C_STICK) g_held_until[c] = now_s() + 0.08;
-        if (g_ctx.load() == X_TITLE && c == C_B) g_file_picked = false;  // (B backs out of "load this file?")
+        if (g_ctx.load() == X_TITLE && c == C_B) g_file_picked = false, g_eow_stepping = false;  // (B backs out of "load this file?")
         if (c == C_STICK) stick_down(x, y);
         else if (c == C_DPAD) dpad_to(x, y);
         else if (c == C_MENU) {
@@ -617,7 +722,12 @@ extern "C" void touch_rstick(int32_t *rx, int32_t *ry) { *rx = g_editing ? 0 : g
 
 // ---- what the game shows, what Link has
 static int context(void) {
-    if (eow()) return X_EOW;
+    if (eow()) {  // (its title and file list, as LA's: a tap does their work)
+        int s = in_game() ? title_screen() : 0;
+        static int last = -1;
+        if (s != last) LOG("[touch] EoW screen %d (1 title, 2 file list, 3 a file picked)\n", s), last = s;
+        return s == 1 || s == 2 ? X_TITLE : X_EOW;
+    }
     if (!game_in_play()) return X_TITLE;
     if (inventory_items_cursor() >= 0) return X_ITEMS;
     // (the Map and System pages, and the turn between pages: the menu's buttons - L / R turn pages, their letters)
@@ -660,8 +770,8 @@ static const char *icon_of(int ctx, int i) {
 }
 
 static const char *hint(int ctx, int i) {
-    if (ctx == X_ITEMS) return i == C_X || i == C_Y ? "Equip" : i == C_B ? "Back" : NULL;
-    if (ctx == X_MAP) return i == C_B ? "Back" : NULL;
+    if (ctx == X_ITEMS) return i == C_X || i == C_Y ? L("Equip") : i == C_B ? L("Back") : NULL;
+    if (ctx == X_MAP) return i == C_B ? L("Back") : NULL;
     return NULL;
 }
 
@@ -1020,8 +1130,8 @@ extern "C" void touch_draw(ImDrawList *dl, float w, float h, ImFont *font, ImFon
                 dl->AddLine(ImVec2(c.x - u, c.y + k * u * 0.6f), ImVec2(c.x + u, c.y + k * u * 0.6f), ink, 3 * th);
             continue;
         }
-        // (EoW: Y and X show the echo or item the HUD's Y / X buttons show)
-        const char *in = eow() ? (i == C_Y ? texpatch_eow_slot_icon(0) : i == C_X ? texpatch_eow_slot_icon(1) : NULL) : g_editing && i != C_X && i != C_Y ? icon_of(X_PLAY, i) : icon_of(ctx, i);
+        // (EoW: Y and X show the echo or item the HUD's Y / X buttons show; A too in Swordfighter Form, its item)
+        const char *in = eow() ? (i == C_Y ? texpatch_eow_slot_icon(0) : i == C_X ? texpatch_eow_slot_icon(1) : i == C_A ? texpatch_eow_slot_icon(2) : NULL) : g_editing && i != C_X && i != C_Y ? icon_of(X_PLAY, i) : icon_of(ctx, i);
         ImTextureID tex = in ? ui_game_icon(in) : (ImTextureID)0;
         if (tex) {
             icon(dl, tex, p, r, fa);
@@ -1049,13 +1159,20 @@ extern "C" void touch_draw(ImDrawList *dl, float w, float h, ImFont *font, ImFon
     }
     int ts = ctx == X_TITLE && !g_editing ? title_screen() : 0;
     if (ts == 1 || (ts == 2 && !g_file_picked)) {  // what a tap does (past the file select: the game's own)
-        const char *t = ts == 2 ? "Tap a file to play" : "Tap to start";
-        // (the title screen: on its "Press L + R")
-        float ty = ts == 2 ? h - 40 * tt : h * 0.735f;
+        const char *t = ts == 2 ? L("Tap a file to play") : L("Tap to start");
+        // (the title screen: on its "Press L + R"; EoW's "Press any button", 362 units under the page's middle)
+        float ph = fminf(h, w * 9.0f / 16.0f);
+        float ty = ts == 2 ? h - 40 * tt : eow() ? h * 0.5f + ph * (362.0f / 1080) : h * 0.735f;
         // the menus' own framed panel, solid (over the title's "Press L + R": a tap does that here), the words fading gently
         float fade = 0.72f + 0.28f * (0.5f + 0.5f * sinf((float)ImGui::GetTime() * 6.2831853f / 1.8f));
         const PlasticTheme &pt = plastic_theme();
-        ImVec2 ts_sz = menu_font->CalcTextSizeA(40 * tt, 1e9f, 0, t);
+        float tfs = 40 * tt;  // (the words' size: smaller when a language's words won't fit across the screen)
+        ImVec2 ts_sz = menu_font->CalcTextSizeA(tfs, 1e9f, 0, t);
+        float tmax = w - 2 * (40 + 16) * tt;
+        if (ts_sz.x > tmax && tmax > 0) {
+            tfs *= tmax / ts_sz.x;
+            ts_sz = menu_font->CalcTextSizeA(tfs, 1e9f, 0, t);
+        }
         float bx = fmaxf(ts_sz.x * 0.5f + 40 * tt, ts == 1 ? h * 0.175f : 0.0f), by = fmaxf(ts_sz.y * 0.5f + 16 * tt, ts == 1 ? h * 0.062f : 0.0f);
         if (ty + by > h - 8 * tt) ty = h - 8 * tt - by;
         ImVec2 b0(w * 0.5f - bx, ty - by), b1(w * 0.5f + bx, ty + by);
@@ -1065,7 +1182,7 @@ extern "C" void touch_draw(ImDrawList *dl, float w, float h, ImFont *font, ImFon
         plastic_add(dl, b0, b1, 26 * k, p1, PK_SLAB, 14 * k, 0.3f, p2, 0, pt.mottle * tt);
         plastic_add(dl, ImVec2(b0.x + in, b0.y + in), ImVec2(b1.x - in, b1.y - in), 20 * k, pt.frame, PK_RING, 7 * k, 1.0f, pt.frame_inner, fw);
         g_title_box = true;
-        label_text(dl, menu_font, 40 * tt, ImVec2(w * 0.5f, ty), t, col(255, 255, 255, fade), true);
+        label_text(dl, menu_font, tfs, ImVec2(w * 0.5f, ty), t, col(255, 255, 255, fade), true);
     }
     if ((want & 1) && (g_editing || !hidden(C_STICK))) {
         const Control &s = g_ctl[C_STICK];

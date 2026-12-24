@@ -46,12 +46,14 @@ const char *touch_control_name(int i) {
 }
 
 Settings g_settings = {
+    .crash_reports = -1,
     .aspect = ASPECT_UNLOCKED,
     .hud_pos = PLAT_TOUCH ? HUD_EDGES : HUD_CENTERED,  // (phones and tablets: as before the setting, clear of the thumbs)
     .dyn_min = 540,
     .fullscreen = false,
     .volume = 1.0f,
     .reverb = true,
+    .bloom = true,
     .movie_audio = true,
     .powerup_music = true,
     .menu_sounds = true,
@@ -59,6 +61,8 @@ Settings g_settings = {
     .rumble_strength = 100,
     .controller_light = true,
     .show_fps = FPS_OFF,
+    .notify_devices = true,
+    .discord_presence = true,
     .fps_corner = FPS_TOP_LEFT,
     .touch_opacity = 0.6f,
     .touch_edit_button = true,
@@ -81,17 +85,20 @@ Settings g_settings = {
 // regionEU/EUen|EUes|..., regionJP/JPja, regionKR/KRko, regionTW/TWzh, regionCN/CNzh), and the game picks one from the
 // system language it reads back (runtime/services/am.c), exactly as it does on the console. Codes as the Switch
 // reports them, except for the Chinese ones: the game only recognizes zh-Hans / zh-Hant and falls back to Japanese
-// when told zh-CN / zh-TW. es and fr are EUes / EUfr; es-419, fr-CA and pt-BR are USes / USfr / USpt.
-const char *const g_language_codes[N_LANGUAGES] = {"auto", "ja", "en-US", "es", "es-419", "fr", "fr-CA", "de", "it",
-                                                   "nl", "ru", "ko", "zh-Hans", "zh-Hant", "pt-BR"};
-const char *const g_language_names[N_LANGUAGES] = {"Auto", "Japanese", "English", "Spanish (Spain)",
-                                                   "Spanish (Latin America)", "French (France)", "French (Canada)",
-                                                   "German", "Italian", "Dutch", "Russian", "Korean",
+// when told zh-CN / zh-TW. English, Spanish and French are two each, as the console's own setting has them: en-US
+// (USen) / en-GB (EUen), es (EUes) / es-419 (USes), fr (EUfr) / fr-CA (USfr). pt-BR is USpt. (EoW's en-GB text is
+// en-US's but for the dates: day first.)
+const char *const g_language_codes[N_LANGUAGES] = {"auto", "ja", "en-US", "en-GB", "es", "es-419", "fr", "fr-CA",
+                                                   "de", "it", "nl", "ru", "ko", "zh-Hans", "zh-Hant", "pt-BR"};
+const char *const g_language_names[N_LANGUAGES] = {"Auto", "Japanese", "English (US)", "English (UK)",
+                                                   "Spanish (Spain)", "Spanish (Latin America)", "French (France)",
+                                                   "French (Canada)", "German", "Italian", "Dutch", "Russian", "Korean",
                                                    "Chinese (Simplified)", "Chinese (Traditional)", "Portuguese (Brazil)"};
-const char *const g_language_endonyms[N_LANGUAGES] = {"Auto", "日本語", "English", "Español (España)",
-                                                      "Español (Latinoamérica)", "Français (France)",
-                                                      "Français (Canada)", "Deutsch", "Italiano", "Nederlands",
-                                                      "Русский", "한국어", "简体中文", "繁體中文", "Português (Brasil)"};
+const char *const g_language_endonyms[N_LANGUAGES] = {"Auto", "日本語", "English (US)", "English (UK)",
+                                                      "Español (España)", "Español (Latinoamérica)",
+                                                      "Français (France)", "Français (Canada)", "Deutsch", "Italiano",
+                                                      "Nederlands", "Русский", "한국어", "简体中文", "繁體中文",
+                                                      "Português (Brasil)"};
 
 // A locale name ("es_ES.UTF-8", "zh-Hans-CN", "ja-JP", "zh_TW") -> one of the game's codes, NULL for none of its
 // languages.
@@ -118,13 +125,16 @@ static const char *match_locale(const char *e) {
     static const struct { const char *loc, *code; } map[] = {{"ja", "ja"}, {"ko", "ko"}, {"ru", "ru"}, {"nl", "nl"},
                                                              {"de", "de"}, {"it", "it"}, {"fr", "fr"}, {"es", "es"},
                                                              {"en", "en-US"}, {"pt", "pt-BR"}};
-    // Spanish outside Spain is Latin American (es-MX, es-419, es_AR), French in Canada is Canadian (fr-CA)
+    // Spanish outside Spain is Latin American (es-MX, es-419, es_AR), English from Britain, Ireland, Australia or New
+    // Zealand is British (en-GB), French in Canada is Canadian (fr-CA)
     char r[8] = {0};
     size_t k = 0;
     if (n && e[n] && strchr("_-", e[n]))
         for (const char *p = e + n + 1; *p && !strchr(".@_-", *p) && k < sizeof r - 1; p++)
             r[k++] = (char)toupper((unsigned char)*p);
     if (!strcmp(l, "es") && *r && strcmp(r, "ES")) return "es-419";
+    if (!strcmp(l, "en") && (!strcmp(r, "GB") || !strcmp(r, "IE") || !strcmp(r, "AU") || !strcmp(r, "NZ")))
+        return "en-GB";
     if (!strcmp(l, "fr") && !strcmp(r, "CA")) return "fr-CA";
     for (size_t i = 0; i < sizeof map / sizeof *map; i++)
         if (!strcmp(l, map[i].loc)) return map[i].code;
@@ -236,6 +246,9 @@ static bool settings_apply(const char *key, const char *val) {
         for (int i = 0; i < N_FPS_CORNERS; i++)
             if (!strcmp(val, corners[i])) g_settings.show_fps = i;
     }
+    else if (!strcmp(key, "skip_menu")) g_settings.skip_menu = atoi(val) != 0;
+    else if (!strcmp(key, "notify_devices")) g_settings.notify_devices = atoi(val) != 0;
+    else if (!strcmp(key, "discord_presence")) g_settings.discord_presence = atoi(val) != 0;
     else if (!strcmp(key, "fps_advanced")) g_settings.fps_advanced = atoi(val) != 0;
     else if (!strcmp(key, "fps_corner")) {
         static const char *const corners[] = {"off", "top_left", "top_right", "bottom_left", "bottom_right"};
@@ -243,6 +256,7 @@ static bool settings_apply(const char *key, const char *val) {
             if (!strcmp(val, corners[i])) g_settings.fps_corner = i;
     }
     else if (!strcmp(key, "frame_interp")) g_settings.frame_interp = atoi(val) != 0;
+    else if (!strcmp(key, "bloom")) g_settings.bloom = atoi(val) != 0;
     else if (!strcmp(key, "metal_hud")) g_settings.metal_hud = atoi(val) != 0;
     else if (!strcmp(key, "resolution")) {  // (auto: never chosen, the GPU's default)
         int n = atoi(val);
@@ -316,10 +330,11 @@ static bool settings_apply(const char *key, const char *val) {
         for (int i = 1; i < N_LANGUAGES; i++)
             if (!strcmp(v, g_language_codes[i])) g_settings.language = i;
     }
-    else if (!strcmp(key, "menu_tip_seen")) g_settings.menu_tip_seen = atoi(val) != 0;
     else if (!strcmp(key, "driver_note_seen")) g_settings.driver_note_seen = atoi(val) != 0;
     else if (!strcmp(key, "aspect_asked")) g_settings.aspect_asked = atoi(val) != 0;
     else if (!strcmp(key, "onedrive_kept")) g_settings.onedrive_kept = atoi(val) != 0;
+    else if (!strcmp(key, "crash_reports")) g_settings.crash_reports = atoi(val) > 0 ? 1 : atoi(val) == 0 ? 0 : -1;
+    else if (!strcmp(key, "desktop_asked")) g_settings.desktop_asked = atoi(val) != 0;
     else if (!strcmp(key, "cheat_hearts")) g_settings.cheat_hearts = atoi(val) != 0;
     else if (!strcmp(key, "cheat_ammo")) g_settings.cheat_ammo = atoi(val) != 0;
     else if (!strcmp(key, "cheat_rupees")) g_settings.cheat_rupees = atoi(val) != 0;
@@ -524,7 +539,7 @@ void settings_load(void) {
     FILE *f = fopen(SETTINGS_FILE, "r");
     if (f) {
         char line[256];
-        bool tip_key = false, aspect_key = false;
+        bool aspect_key = false;
         while (fgets(line, sizeof line, f)) {
             line[strcspn(line, "\r\n")] = 0;
             char key[64];
@@ -534,12 +549,10 @@ void settings_load(void) {
             int o = find_override(key);
             if (o >= 0) str_add(&g_ovr[o].file_lines, line);  // (kept for settings_save)
             if (fields != 2 && !value_optional(key)) continue;
-            if (!strcmp(key, "menu_tip_seen")) tip_key = true;
             if (!strcmp(key, "aspect_asked")) aspect_key = true;
             settings_apply(key, val);
         }
         fclose(f);
-        if (!tip_key) g_settings.menu_tip_seen = true;  // (a settings file from before the note: not a first launch)
         if (!aspect_key) g_settings.aspect_asked = true;  // (likewise: the aspect ratio was chosen already)
         LOG("[settings] loaded %s\n", SETTINGS_FILE);
     }
@@ -572,7 +585,11 @@ static void write_settings(FILE *f) {
         fprintf(f, "fps_corner = %s\n", corners[c > 0 && c < N_FPS_CORNERS ? c : FPS_TOP_LEFT]);
         fprintf(f, "fps_advanced = %d\n", g_settings.fps_advanced);
     }
+    fprintf(f, "skip_menu = %d\n", g_settings.skip_menu);
+    fprintf(f, "notify_devices = %d\n", g_settings.notify_devices);
+    fprintf(f, "discord_presence = %d\n", g_settings.discord_presence);
     fprintf(f, "frame_interp = %d\n", g_settings.frame_interp);
+    fprintf(f, "bloom = %d\n", g_settings.bloom);
 #ifdef __APPLE__
     fprintf(f, "metal_hud = %d\n", g_settings.metal_hud);
 #endif
@@ -621,9 +638,12 @@ static void write_settings(FILE *f) {
     fprintf(f, "language = %s\n", g_language_codes[g_settings.language > LANG_AUTO && g_settings.language < N_LANGUAGES
                                                      ? g_settings.language : LANG_AUTO]);
     fprintf(f, "aspect_asked = %d\n", g_settings.aspect_asked);
-    fprintf(f, "menu_tip_seen = %d\n", g_settings.menu_tip_seen);
     fprintf(f, "driver_note_seen = %d\n", g_settings.driver_note_seen);
     fprintf(f, "onedrive_kept = %d\n", g_settings.onedrive_kept);
+#if defined(__linux__) && !defined(__ANDROID__)
+    fprintf(f, "desktop_asked = %d\n", g_settings.desktop_asked);
+#endif
+    fprintf(f, "crash_reports = %d\n", g_settings.crash_reports);
     fprintf(f, "cheat_hearts = %d\ncheat_ammo = %d\ncheat_rupees = %d\n", g_settings.cheat_hearts, g_settings.cheat_ammo,
             g_settings.cheat_rupees);
     fprintf(f, "cheat_energy = %d\n", g_settings.cheat_energy);

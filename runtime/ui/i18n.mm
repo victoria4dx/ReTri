@@ -23,6 +23,11 @@ extern "C" {
 #include "../paths.h"
 #include "../rt.h"
 #include "../settings.h"
+
+// ImGui's copy is private to imgui_draw.cpp: this one only checks a font before ImGui is given it
+#define STBTT_STATIC
+#define STB_TRUETYPE_IMPLEMENTATION
+#include "../../third_party/imgui/imstb_truetype.h"
 }
 
 namespace {
@@ -61,10 +66,10 @@ const char *const k_pt_br[][2] = {
 #include "lang/pt-BR.inc"
     {NULL, NULL}};
 // by g_language_codes index (Auto and English: none)
-// (es-419 and fr-CA: the Spanish and French menus, only the game's text differs)
-const Pair *const k_tables[N_LANGUAGES] = {NULL, k_ja, NULL, k_es, k_es, k_fr, k_fr, k_de, k_it, k_nl, k_ru, k_ko,
-                                           k_zh_hans, k_zh_hant, k_pt_br};
-enum { L_JA = 1, L_EN = 2, L_RU = 10, L_KO = 11, L_ZH_HANS = 12, L_ZH_HANT = 13 };
+// (en-GB, es-419 and fr-CA: the English, Spanish and French menus, only the game's text differs)
+const Pair *const k_tables[N_LANGUAGES] = {NULL, k_ja, NULL, NULL, k_es, k_es, k_fr, k_fr, k_de, k_it, k_nl, k_ru,
+                                           k_ko, k_zh_hans, k_zh_hant, k_pt_br};
+enum { L_JA = 1, L_EN = 2, L_RU = 11, L_KO = 12, L_ZH_HANS = 13, L_ZH_HANT = 14 };
 
 struct Table {
     std::unordered_map<std::string_view, const char *> text;
@@ -275,26 +280,41 @@ FontFile font_file(const char *path) {
     return files[path] = f;
 }
 
-// a script's font: the first file of these that exists (face: its index in a .ttc)
+// whether ImGui's font builder can read this face: ImGui asserts (aborts the app) on one it can't. Android 17's
+// NotoSansCJK-Regular.ttc is a variable CFF2 font, which stb_truetype doesn't read (#270)
+bool usable(FontFile ff, int face) {
+    const unsigned char *d = (const unsigned char *)ff.data;
+    int off = stbtt_GetFontOffsetForIndex(d, face);
+    stbtt_fontinfo info;
+    return off >= 0 && stbtt_InitFont(&info, d, off);
+}
+
+// a script's font: the first file of these that exists and ImGui can read (face: its index in a .ttc), then the font
+// shipped with the app. Android (/system/fonts) has one NotoSansCJK-Regular.ttc, faces in the same order as Linux's:
+// JP 0, KR 1, SC 2, TC 3
 struct FontPick { const char *path; int face; };
 const FontPick k_cyrillic[] = {{"/System/Library/Fonts/Avenir Next.ttc", 2},  // (Demi Bold)
                                {"C:/Windows/Fonts/seguisb.ttf", 0}, {"C:/Windows/Fonts/segoeui.ttf", 0},
                                {"/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", 0},
                                {"/usr/share/fonts/TTF/DejaVuSans.ttf", 0},
-                               {"/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf", 0}, {"@DejaVuSans.ttf", 0}, {}};
+                               {"/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf", 0},
+                               {"/system/fonts/Roboto-Regular.ttf", 0}, {"@DejaVuSans.ttf", 0}, {}};
 const FontPick k_japanese[] = {{"/System/Library/Fonts/ヒラギノ丸ゴ ProN W4.ttc", 1},
                                {"C:/Windows/Fonts/YuGothM.ttc", 0}, {"C:/Windows/Fonts/meiryo.ttc", 0},
                                {"/usr/share/fonts/opentype/noto/NotoSansCJK-Medium.ttc", 0},
                                {"/usr/share/fonts/noto-cjk/NotoSansCJK-Medium.ttc", 0},
                                {"/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", 0},
-                               {"/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc", 0}, {"@BIZUDPGothic-Regular.ttf", 0}, {}};
+                               {"/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc", 0},
+                               {"/system/fonts/NotoSansCJK-Regular.ttc", 0},
+                               {"@BIZUDPGothic-Regular.ttf", 0}, {}};
 const FontPick k_hans[] = {{"/System/Library/Fonts/Hiragino Sans GB.ttc", 0}, {"C:/Windows/Fonts/msyh.ttc", 0},
                            {"/usr/share/fonts/opentype/noto/NotoSansCJK-Medium.ttc", 2},
                            {"/usr/share/fonts/noto-cjk/NotoSansCJK-Medium.ttc", 2},
                            {"/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", 2},
                            {"/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc", 2},
                            {"/usr/share/fonts/truetype/wqy/wqy-microhei.ttc", 0},
-                           {"/usr/share/fonts/wenquanyi/wqy-microhei/wqy-microhei.ttc", 0}, {}};
+                           {"/usr/share/fonts/wenquanyi/wqy-microhei/wqy-microhei.ttc", 0},
+                           {"/system/fonts/NotoSansCJK-Regular.ttc", 2}, {"@NotoSansSC-Regular.ttf", 0}, {}};
 const FontPick k_hant[] = {{"/System/Library/Fonts/STHeiti Medium.ttc", 0}, {"/System/Library/Fonts/Hiragino Sans GB.ttc", 0},
                            {"C:/Windows/Fonts/msjh.ttc", 0},
                            {"/usr/share/fonts/opentype/noto/NotoSansCJK-Medium.ttc", 3},
@@ -302,27 +322,37 @@ const FontPick k_hant[] = {{"/System/Library/Fonts/STHeiti Medium.ttc", 0}, {"/S
                            {"/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", 3},
                            {"/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc", 3},
                            {"/usr/share/fonts/truetype/wqy/wqy-microhei.ttc", 0},
-                           {"/usr/share/fonts/wenquanyi/wqy-microhei/wqy-microhei.ttc", 0}, {}};
+                           {"/usr/share/fonts/wenquanyi/wqy-microhei/wqy-microhei.ttc", 0},
+                           {"/system/fonts/NotoSansCJK-Regular.ttc", 3}, {"@NotoSansTC-Regular.ttf", 0}, {}};
 const FontPick k_korean[] = {{"/System/Library/Fonts/AppleSDGothicNeo.ttc", 4},  // (SemiBold)
                              {"C:/Windows/Fonts/malgunbd.ttf", 0}, {"C:/Windows/Fonts/malgun.ttf", 0},
                              {"/usr/share/fonts/truetype/nanum/NanumGothicBold.ttf", 0},
                              {"/usr/share/fonts/opentype/noto/NotoSansCJK-Medium.ttc", 1},
                              {"/usr/share/fonts/noto-cjk/NotoSansCJK-Medium.ttc", 1},
                              {"/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", 1},
-                             {"/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc", 1}, {}};
+                             {"/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc", 1},
+                             {"/system/fonts/NotoSansCJK-Regular.ttc", 1}, {}};
 
 bool pick(const FontPick *list, FontFile *out, int *face) {
     for (const FontPick *f = list; f->path; f++) {
         const char *path = f->path;
         char res[1100];
         if (path[0] == '@') {  // shipped with the app (third_party/fonts)
-            const char *dev = !strcmp(path + 1, "DejaVuSans.ttf") ? "third_party/fonts/DejaVu/DejaVuSans.ttf"
-                                                                   : "third_party/fonts/BIZUDPGothic/BIZUDPGothic-Regular.ttf";
+            const char *dev = !strcmp(path + 1, "DejaVuSans.ttf")           ? "third_party/fonts/DejaVu/DejaVuSans.ttf"
+                            : !strcmp(path + 1, "NotoSansSC-Regular.ttf") ? "third_party/fonts/NotoSansSC/NotoSansSC-Regular.ttf"
+                            : !strcmp(path + 1, "NotoSansTC-Regular.ttf") ? "third_party/fonts/NotoSansTC/NotoSansTC-Regular.ttf"
+                                                                          : "third_party/fonts/BIZUDPGothic/BIZUDPGothic-Regular.ttf";
             if (!rt_resource(path + 1, dev, res, sizeof res)) continue;
             path = res;
         }
         FontFile ff = font_file(path);
-        if (ff.data) return *out = ff, *face = f->face, true;
+        if (!ff.data) continue;
+        if (!usable(ff, f->face)) {
+            static std::unordered_set<std::string> told;
+            if (told.insert(path).second) rt_log("[i18n] can't use font %s (face %d)\n", path, f->face);
+            continue;
+        }
+        return *out = ff, *face = f->face, true;
     }
     return false;
 }

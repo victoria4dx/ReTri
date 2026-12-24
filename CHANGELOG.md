@@ -6,6 +6,73 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+- Settings > Language: English (UK). The game shows dates day first, as on a British console; the old English is
+  now English (US). Auto picks English (UK) for British, Irish, Australian and New Zealand English.
+- Controller pop-up: a small notice in the top right corner when a controller connects or disconnects, on the start
+  screen and in game. New Settings tab Interface turns it off (Notifications > Device Notifications).
+- Discord Rich Presence on Mac, Windows and Linux: Discord shows "Playing ReTri" while the app is open. On by
+  default; turn it off in Settings > Interface > Enable Discord Rich Presence.
+- Settings > Video > Bloom: Off removes the glow around bright lights and surfaces (#230). On by default.
+- Settings > Interface > Skip ReTri Menu: launching goes straight into the game, after the shader preparation.
+  The start screen still shows when it has something to set up or ask, and with Quit > Return to Launcher. Off
+  by default.
+- Crash reports (macOS, Windows x64, Linux x64): release and nightly builds can send a report when the game crashes,
+  only if you say yes. You're asked once on the start screen; Settings > Interface > Crash reporting changes it.
+  A report leaves out your environment variables.
+- Android, iPhone and iPad: the title screen and the file list now work by touch, as in LAS Recomp. "Tap to start"
+  shows on the title, and "Tap a file to play" on the file list, where a tap on a file picks it. Both are in the
+  menu language (#302).
+
+### Changed
+- After PLAY, a short notice at the top of the screen says how to open the menu ("Press F1 or Home to open menu").
+  It replaces the popup on the first PLAY, and opening the menu hides it.
+- Start screen: the ReTri title is bigger, and shrinks to fit narrow windows.
+- On-screen keyboard: the hint under the keys shows your controller's own buttons, and the window is as wide as
+  the keys.
+- When the game image is upscaled to the window, the HUD, text and menus are drawn at the
+  window's resolution, so they stay sharp.
+- Game code build: the slowest files compile first, so a first build takes about a quarter less time.
+- Shaders whose pixels stop early take their texture detail level from the pixels still drawn beside them, so a
+  decal's edge can't pick a far, blurry texture level and draw a thin outline (from LAS Recomp).
+- Settings > Interface: rows are the normal height, as on the other Settings pages (peiikai/LASRecomp#1028).
+- Processors with AVX-512 (AMD Ryzen 7000 and later, Intel 11th generation and some server chips): textures and 3D
+  drawing take a little less processor time. Every other processor runs the game as before.
+
+### Fixed
+- Windows: no more short dropouts in the game's sound. Tiny gaps of silence, about 35 a second, made it sound
+  rough on some PCs.
+- Audio Output set to 5.1 no longer makes the game much quieter on stereo speakers and headphones: a device with
+  fewer than six channels now gets the same mix as Stereo.
+- Windows, Linux and Android: the game no longer stops with "out of memory" on devices with 8 GB of RAM when a
+  place with many new textures loads, such as at some statues (#274).
+- Dark bands no longer cross the picture in some lit rooms when the game draws at a low resolution, such as in a
+  very small window.
+- Less stutter the first time some places and effects show: 509 more shader variants are prepared on the start
+  screen.
+- Android, iPhone and iPad: in Swordfighter Form the on-screen Y, X and A buttons show the sword, bow and bombs the
+  HUD shows, instead of the wrong icons (#278).
+- Windows (AMD): depth-only draws skip the fragment shader on AMD's driver, which in LAS Recomp ran smoother and
+  hung the GPU less often. The first launch rebuilds some shaders once.
+- macOS and Linux: Audio > Output 5.1 now plays in 5.1. The menu sounds opened the audio device in stereo first,
+  so the game's 5.1 sound was folded down to two channels.
+- Linux, Android, iPhone, iPad and Windows 10, without the Switch fonts imported: in English, French, German,
+  Italian, Spanish, Dutch and Portuguese the text is no longer about 10% wider than on the console, so long lines
+  fit their boxes again instead of running over or breaking mid-word.
+- Update is safer: a second copy of ReTri started during an update leaves it alone, an update stopped part-way is
+  finished or undone at the next start, Update stays off until then, and on macOS an update waits for a data folder
+  move. Quitting during a data folder move waits for it, and a second quit exits at once.
+- Android: menus in Chinese, Japanese and Korean showed "?" instead of the characters (#246).
+- Android 17: the app closed at once on start. The phone's Chinese, Japanese and Korean font is a kind ReTri
+  can't read, so ReTri skips it and uses its own fonts (#270).
+- Android: Quit in the menu now has a Quit button that closes the game. On iPhone and iPad, where apps don't close
+  themselves, the entry is gone (#259).
+- Settings > Interface: Back in the Notifications list goes back to the left column instead of closing
+  Settings.
+- Sharp HUD: with Dynamic resolution at its top, SMAA works again. The upscaled image no longer picks up a thin
+  line of old picture at its right and bottom edges, and Dynamic steps no longer cause a hitch on Mac (from LAS
+  Recomp, peiikai/LASRecomp#1093 and peiikai/LASRecomp#1094).
+
 ## [0.2.2] - 2026-12-11
 
 ### Fixed

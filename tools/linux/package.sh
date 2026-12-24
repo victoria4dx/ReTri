@@ -21,6 +21,12 @@ OUT="build/dist/ReTri-$VERSION-linux-$NAMEARCH.AppImage"
 JOBS=$(nproc)
 
 tools/linux/build_deps.sh "$ARCH"
+# opt-in crash reports: CRASH_REPORTS=1 (CI, with SENTRY_DSN; x86-64 only) builds sentry-native for this arch first
+CR_ARGS=()
+if [ "${CRASH_REPORTS:-}" = 1 ] && [ "$ARCH" = x86_64 ]; then
+    SENTRY_PREFIX=$L/sentry tools/build_sentry.sh
+    CR_ARGS=(SENTRY="$L/sentry")
+fi
 
 CROSSCC=clang
 if [ "$ARCH" != "$(uname -m)" ]; then
@@ -32,7 +38,7 @@ else
 fi
 
 # the app alone (the game code is built on the player's machine)
-make -j"$JOBS" B="$B" DEPS="$P" SHADERC=-lshaderc_shared "${MAKEARGS[@]}" "$B/eowrecomp"
+make -j"$JOBS" B="$B" DEPS="$P" SHADERC=-lshaderc_shared "${MAKEARGS[@]}" ${CR_ARGS[@]+"${CR_ARGS[@]}"} "$B/eowrecomp"
 if nm "$B/eowrecomp" | grep ' f_70' >/dev/null; then echo "$B/eowrecomp has game code linked in"; exit 1; fi
 ZIG_TARGET=$ARCH-linux tools/fetch_zig.sh
 
@@ -41,6 +47,7 @@ rm -rf "$APPDIR" && mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/lib"
 cp "$B/eowrecomp" "$APPDIR/usr/bin/"
 llvm-strip --strip-debug "$APPDIR/usr/bin/eowrecomp"  # (symbols stay: crash backtraces name functions)
 cp docs/icon/icon_1024.png "$APPDIR/usr/bin/icon.png"
+cp docs/icon/icon.svg "$APPDIR/usr/bin/icon.svg"  # (the app menu entry's icon: runtime/desktop_entry.h)
 cp third_party/fonts/Baloo2/Baloo2-SemiBold.ttf "$APPDIR/usr/bin/"  # (start screen font, OFL)
 cp third_party/fonts/Baloo2/OFL.txt "$APPDIR/usr/bin/Baloo2-OFL.txt"
 cp third_party/fonts/HyliaSerif/HyliaSerifBeta-Regular.otf "$APPDIR/usr/bin/"  # (start screen title)
@@ -53,6 +60,7 @@ cp third_party/fonts/NotoSansSC/NotoSansSC-Regular.ttf "$APPDIR/usr/bin/"  # (ga
 cp third_party/fonts/NotoSansSC/OFL.txt "$APPDIR/usr/bin/NotoSansSC-OFL.txt"
 cp third_party/fonts/DejaVu/DejaVuSans.ttf third_party/fonts/DejaVu/DejaVuSans-Bold.ttf "$APPDIR/usr/bin/"  # (last-resort fonts, free license)
 cp third_party/fonts/DejaVu/LICENSE "$APPDIR/usr/bin/DejaVu-LICENSE.txt"
+cp licenses/miniz.txt "$APPDIR/usr/bin/miniz-LICENSE.txt"  # (built in: saves files, the iOS export)
 cp README.md LICENSE "$APPDIR/usr/bin/"  # (licenses and source links of the bundled components: README "License")
 cp -R build/zig "$APPDIR/usr/bin/"
 mkdir "$APPDIR/usr/bin/gamelib-src"
@@ -80,6 +88,17 @@ while [ ${#todo[@]} -gt 0 ]; do
     done
 done
 patchelf --set-rpath '$ORIGIN/../lib' "$APPDIR/usr/bin/eowrecomp"
+# opt-in crash reports (CRASH_REPORTS=1 builds: runtime/crashreport.cpp): crashpad's handler beside the program. It
+# alone uses the system's libcurl to send reports; without one it doesn't start, and the game runs without reports.
+if nm "$B/eowrecomp" | grep ' sentry_init$' >/dev/null; then
+    [ -x "$B/crashpad_handler" ] || { echo "package: crash reports built in, but no $B/crashpad_handler"; exit 1; }
+    cp "$B/crashpad_handler" "$APPDIR/usr/bin/" && llvm-strip --strip-debug "$APPDIR/usr/bin/crashpad_handler"
+    cp licenses/sentry-native.txt "$APPDIR/usr/bin/sentry-native-LICENSE.txt"
+    for n in $(needed "$APPDIR/usr/bin/crashpad_handler"); do
+        [[ $n =~ $SYSTEM_LIBS|^libcurl\.so\.4$|^libz\.so\.1$ ]] || [ -e "$APPDIR/usr/lib/$n" ] ||
+            { echo "package: crashpad_handler needs $n, not a base system library"; exit 1; }
+    done
+fi
 if ls "$APPDIR/usr/lib" | grep -iE 'x264|x265|xvid|postproc|vulkan'; then  # (no GPL codecs, no Vulkan loader)
     echo "package: library that must not ship"; exit 1
 fi

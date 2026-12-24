@@ -54,6 +54,9 @@ void save_editor_file_read(const char *p, uint64_t a, int64_t o, int64_t n) {}
 void dpad_items_save_read(const char *p, uint64_t a, int64_t o, int64_t n) {}  // (runtime/hle/dpad_items.c)
 void dpad_items_save_written(const char *p, uint64_t a, int64_t o, int64_t n) {}
 void pace_hitch(const char *why) {}  // (runtime/nvn/pace.c: a save commit is a stall)
+#ifndef HOST_FS_REAL_SAVES  // (tools/test_saves_mount.c links the real one, runtime/saves.c)
+void saves_finish_dir(const char *d) { (void)d; }  // (runtime/saves.c: a cut-off import; tools/test_saves.c)
+#endif
 Cpu *kernel_current_cpu(void) { return NULL; }  // (fs.c's LARECOMP_FS_TRAP: runtime/kernel.c)
 uint64_t kernel_heap_size(void) { abort(); }
 void rt_trace_dump(void) { abort(); }
@@ -73,6 +76,9 @@ static GameAddrs test_ga = {  // the 1.0.0 table, with the live save in host mem
 };
 const GameAddrs *g_ga = &test_ga;
 const GameVersion *game_version(void) { return NULL; }
+const char *game_other_release_of(const GameVersion *v) { (void)v; return NULL; }  // (fs.c's log line: game_addresses.c)
+const char *game_romfs_other_release(const GameVersion *v, const char *d) { (void)v, (void)d; return NULL; }
+const char *rt_romfs_other;  // (runtime/main.c: no romfs of another release here)
 uint64_t game_romfs_bytes(const GameVersion *v) { return 0; }
 int game_romfs_files(const GameVersion *v) { return 0; }
 GameRomfsCheck *game_romfs_check_begin(const GameVersion *v) { return NULL; }

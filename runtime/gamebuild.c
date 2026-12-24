@@ -603,7 +603,12 @@ bool gamebuild_killed(void) { return g_killed; }
 typedef struct {
     char src[1100], obj[1100], tmp[1100], log[1100], stem[64], source_hash[65];
     unsigned long long bytes;
+    long cost;  // UNIT_* before it is compiled: the expected compile time (unit_cost)
 } Unit;
+enum { UNIT_NEW = -3, UNIT_STARTED = -2, UNIT_DONE = -1 };
+// (a cost from which a file is one of the few that need gigabytes to compile, and what one is counted to take beside
+// the others, in tenths of a GB: below)
+enum { HEAVY_UNIT = 6000, HEAVY_TENTHS = 30, SMALL_TENTHS = 5 };
 
 typedef struct {
     Unit *u;
@@ -623,7 +628,31 @@ static void add_unit(Units *us, const char *src, const char *work, const char *s
     snprintf(u->log, sizeof u->log, "%s" SEP "%s.log", work, stem);
     struct stat st;
     u->bytes = stat(src, &st) == 0 ? (unsigned long long)st.st_size : 0;
+    u->cost = UNIT_NEW;
 }
+
+// How long a file takes to compile, roughly: its `case`s. The functions with a jump table get the every-instruction
+// dispatch switch (runtime/gen/module.cpp), and the few files holding the big ones are most of the compile time.
+// Compiling the slowest first keeps one of them from finishing the build alone: EoW 1.0.2's slowest files are single
+// functions of 2000-7000 cases that take 2-5 minutes each, and a cold build on a Mac with 16 jobs took about 440 s in
+// file order, 330 s this way. (The generator's compile_order.txt, which the Makefile uses, counts the same.)
+static long unit_cost(const char *src) {
+    FILE *f = fopen(src, "rb");
+    if (!f) return 0;
+    static char buf[1 << 16];
+    long n = 0;
+    size_t k, keep = 0;
+    while ((k = fread(buf + keep, 1, sizeof buf - keep, f)) > 0) {
+        size_t len = keep + k, i;
+        for (i = 0; i + 5 <= len; i++)
+            if (buf[i] == 'c' && !memcmp(buf + i, "case ", 5)) n++;
+        keep = len < 4 ? len : 4;  // (a "case " across two reads)
+        memmove(buf, buf + len - keep, keep);
+    }
+    fclose(f);
+    return n;
+}
+
 
 // The flags the game code was built with (GAMELIB_CFLAGS, part of its id). zig cc reads -march=<cpu> with its own CPU
 // names (x86_64_v3) and takes "-<feature>" off the end, so x86-64-v3 would be CPU "x86": the same CPU as -mcpu there.
@@ -805,9 +834,26 @@ bool gamebuild_run(const char *game_dir, const GameBuildOpts *o, char *why, size
     Units units = {0};
     int queued[2] = {0, 0};  // chunk files of each module put in units so far
     bool tables[2] = {false, false};
-    int next = 0, jobs = o->jobs < 1 ? 1 : o->jobs > 64 ? 64 : o->jobs;
-    struct { PlatProc p; int unit; } run[64];
+    int checked = 0, jobs = o->jobs < 1 ? 1 : o->jobs > 64 ? 64 : o->jobs;
+    struct { PlatProc p; int unit; bool heavy; } run[64];
     int nrun = 0;
+    // The files of HEAVY_UNIT `case`s or more also take the most memory: EoW 1.0.2 has seven, three of them needing
+    // 1.9-2.9 GB each; every other file 1 GB or less, 0.1 GB on average (clang on a Mac, 2026-12-16). Slowest first
+    // starts those three together, too much where the jobs are already RAM GB - 2 (launcher.mm: 8 GB phones and PCs).
+    // So a second one starts only if it fits RAM GB - RAM_SPARED counting 3 GB each and 0.5 GB for each other job
+    // (once every file is known, only as many as are left): one at a time there, several when only they are left, no
+    // limit with RAM to spare. RAM_SPARED is a GB more than the jobs leave free (the generator, the largest small
+    // files first), one more on Android, which ends apps rather than swapping and where zig's memory isn't measured. Not one at a time everywhere: in a row they take longer than the whole build (zig cc on
+    // Windows at 8 jobs: one alone 441 s, the seven 811 s, the build 745 s -> 832 s). At 8 jobs (as on 10 GB) on an
+    // M3 Max: peak compiler memory 7.2 / 8.4 GB -> 5.0 / 5.5 / 6.3 GB, 300 / 305 s -> 340 s; at 4 jobs 4.9 -> 4.3 GB.
+    PlatSysInfo si = {0};
+    plat_system_info(&si);
+#ifdef __ANDROID__
+    enum { RAM_SPARED = 4 };
+#else
+    enum { RAM_SPARED = 3 };
+#endif
+    int budget = (si.ram ? (int)(si.ram >> 30) - RAM_SPARED : jobs) * 10, nheavy = 0;  // (tenths of a GB; unknown: launcher.mm's)
     int reused = 0, compiled = 0;
     unsigned long long done_bytes = 0;
     double shown = 0;
@@ -864,18 +910,35 @@ bool gamebuild_run(const char *game_dir, const GameBuildOpts *o, char *why, size
         if (!ok) break;
         for (int k = 0; k < units.n; k++) written += units.u[k].bytes;
 
-        // compiles
-        while (nrun < jobs && next < units.n) {
-            Unit *u = &units.u[next];
+        // the new files: completed objects, or what each costs to compile
+        for (; checked < units.n; checked++) {
+            Unit *u = &units.u[checked];
 #ifdef __ANDROID__  // (before the cache hashes the file; unit 0 is the shipped entry file)
-            if (next > 0 && g_nhot && !mark_cold(u->src)) LOG("[gamebuild] couldn't mark cold functions in %s\n", u->src);
+            if (checked > 0 && g_nhot && !mark_cold(u->src)) LOG("[gamebuild] couldn't mark cold functions in %s\n", u->src);
 #endif
             int cached = build_cache_object(cache, u->stem, u->src, u->source_hash);
             if (cached < 0) { snprintf(why, why_size, LN("A generated source file is missing or unreadable.")); ok = false; break; }
-            if (cached && next != 0) { done_bytes += u->bytes; ++reused; ++next; continue; }
-            PlatProc p = start_compile(&t, &units.u[next]);
+            if (cached && checked != 0) { done_bytes += u->bytes; ++reused; u->cost = UNIT_DONE; continue; }
+            u->cost = unit_cost(u->src);
+        }
+        if (!ok) break;
+        // compiles: the slowest waiting file first (the link keeps the files' own order: units)
+        int small = nrun - nheavy;  // (the files below HEAVY_UNIT running or waiting)
+        for (int k = 0; k < units.n; k++) small += units.u[k].cost >= 0 && units.u[k].cost < HEAVY_UNIT;
+        while (nrun < jobs) {
+            int pick = -1, beside = jobs - 1 - nheavy;
+            if (gens_done && small < beside) beside = small;
+            bool fits = nheavy == 0 || beside * SMALL_TENTHS + (nheavy + 1) * HEAVY_TENTHS <= budget;
+            for (int k = 0; k < units.n; k++)
+                if (units.u[k].cost >= 0 && (units.u[k].cost < HEAVY_UNIT || fits) &&
+                    (pick < 0 || units.u[k].cost > units.u[pick].cost)) pick = k;
+            if (pick < 0) break;
+            PlatProc p = start_compile(&t, &units.u[pick]);
             if (!p) { snprintf(why, why_size, LN("the compiler didn't start")); ok = false; break; }
-            run[nrun].p = p, run[nrun].unit = next++;
+            run[nrun].heavy = units.u[pick].cost >= HEAVY_UNIT;
+            nheavy += run[nrun].heavy;
+            units.u[pick].cost = UNIT_STARTED;
+            run[nrun].p = p, run[nrun].unit = pick;
             nrun++;
         }
         for (int k = 0; k < nrun; k++) {
@@ -894,10 +957,16 @@ bool gamebuild_run(const char *game_dir, const GameBuildOpts *o, char *why, size
                 ++compiled;
             }
             done_bytes += u->bytes;
+            u->cost = UNIT_DONE;
+            nheavy -= run[k].heavy;
             run[k--] = run[--nrun];
         }
         if (!ok) break;
-        if (gens_done && next == units.n && nrun == 0) break;
+        if (gens_done && checked == units.n && nrun == 0) {
+            bool waiting = false;
+            for (int k = 0; k < units.n && !waiting; k++) waiting = units.u[k].cost >= 0;
+            if (!waiting) break;
+        }
 
         // progress: the generator's share (its functions written), the compiler's (bytes of C compiled, of an
         // estimate of all of it while the generator still writes)

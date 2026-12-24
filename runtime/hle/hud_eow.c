@@ -4,8 +4,8 @@
 // HUD's Y / X item buttons to the left of the map, in a row with it; the map and the buttons only while the on-screen
 // controls are up (a controller in use: where the game puts them). With "Hide X / Y on the HUD" (touch_hide_xy_hud)
 // they're put out of sight while the on-screen controls (which show the same icons) are up: moved off the screen, not
-// hidden, so the HUD still draws the Y slot's icon and the touch Y follows it (runtime/nvn/texpatch.c
-// texpatch_eow_y_icon).
+// hidden, so the HUD still draws the slots' icons and the touch Y / X (and A in Swordfighter Form) follow them
+// (runtime/nvn/texpatch.c texpatch_eow_slot_icon).
 //
 // EoW's HUD is several layouts, each its own pane tree (1920 x 1080 units, y up, origin in the middle):
 //   HeartGaugeList  N_Life_00 (under N_HUD_00)                          the hearts, (-903, 514)
@@ -19,7 +19,7 @@
 // our own, again whenever one is gone), each checked by its parent and children. The game thread (hud_eow_tick, at
 // nvnWindowAcquireTexture, once a frame) moves them: the game's own position plus the move, every frame.
 // nn::ui2d::Pane as in LA (hud_corners.c): parent +0x18, children +0x20 (next +0x28), translate +0x30, flags +0x58
-// (0x10: matrix dirty), name +0xB0.
+// (0x10: matrix dirty), alpha +0x5A, name +0xB0.
 // The draws are widened into the screen's bars by hud_corners.c's render-thread part (hud_corners_set_other).
 #include "../game_addresses.h"
 #include <pthread.h>
@@ -61,6 +61,8 @@ static pthread_t g_scan_thread;
 static bool g_scan_started;  // (g_scan_thread is to be joined)
 static volatile float g_slot_x[2], g_slot_y[2];  // (where the Y and X buttons' icons are drawn: layout units)
 static volatile bool g_slot_known[2];
+static volatile float g_link_xy[3][2];  // (Swordfighter Form's buttons shown: where their icons are drawn)
+static volatile int g_link_n;
 static uint64_t g_next_scan;
 
 static uint64_t g_ra[256], g_rs[256];
@@ -147,6 +149,16 @@ bool hud_eow_slot_at(int slot, float *x, float *y) {
     return true;
 }
 
+// Swordfighter Form's buttons on the HUD now (SetSlotLink): where each one shown draws its icon (layout units), and
+// how many there are; 0 out of the form. The game lays them out by what Link has (its L_SetItem_00..02 parts moved and
+// shown or hidden: the sword alone goes where the authored layout has the third), so they're read as the game left
+// them; which button each is, is the letter drawn on it (runtime/nvn/texpatch.c texpatch_eow_slot_icon).
+int hud_eow_link_parts(float xy[3][2]) {
+    int n = g_pane[SLOT_LINK] ? g_link_n : 0;
+    for (int k = 0; k < n; k++) xy[k][0] = g_link_xy[k][0], xy[k][1] = g_link_xy[k][1];
+    return n;
+}
+
 void hud_eow_tick(void) {
     // General > HUD = At edges (the default on phones and tablets), Aspect ratio = Unlocked and a window not 16:9: the
     // HUD goes to the window's edges, as LA's (hud_corners.c). Phones and tablets: the on-screen controls' layout (the
@@ -226,6 +238,17 @@ void hud_eow_tick(void) {
         if (i == SLOT_Y || i == SLOT_X) {  // (their buttons: the pane's offset from authored plus the part's place)
             int s = i == SLOT_X;
             g_slot_x[s] = (s ? 866 : 724) + x - g_ax[i], g_slot_y[s] = (s ? 458 : 442) + y - g_ay[i], g_slot_known[s] = true;
+        }
+        if (i == SLOT_LINK) {  // (its parts: shown ones have an alpha; out of the form all three are 0)
+            int n = 0;
+            uint64_t root = p + 0x20, node = LD64(root + 8);
+            for (int k = 0; k < 8 && node != root && mapped(node, 16); k++, node = LD64(node + 8)) {
+                uint64_t c = node - 8;
+                if (!name_is(c, "L_SetItem_00") && !name_is(c, "L_SetItem_01") && !name_is(c, "L_SetItem_02")) continue;
+                if (n < 3 && LD8(c + 0x5A))
+                    g_link_xy[n][0] = x + *(const float *)(uintptr_t)(c + 0x30), g_link_xy[n][1] = y + *(const float *)(uintptr_t)(c + 0x34), n++;
+            }
+            g_link_n = n;
         }
     }
     moved = on;

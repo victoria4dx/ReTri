@@ -26,11 +26,15 @@ int texpatch_ui_rgba_list(const char *const *names, int n, uint8_t **out, int *w
 void texpatch_note_draw(int id);
 // EoW: the name of the echo or item icon on the HUD's Y slot (IconCopyActor.arc / IconItem.arc), NULL until seen
 const char *texpatch_eow_y_icon(void);
-const char *texpatch_eow_slot_icon(int slot);  // (0 Y, 1 X)
+const char *texpatch_eow_slot_icon(int slot);  // (0 Y, 1 X, 2 A: Swordfighter Form's)
 // texpatch_note_draw, with the draw's vertex uniforms (where a layout pane is drawn)
 void texpatch_note_draw_at(int id, const float *ui, uint64_t size);
-// What the game shows: 1 the title screen, 2 the file select (drawn in the last few frames), else 0
+// What the game shows: 1 the title screen, 2 the file select (drawn in the last few frames), else 0. EoW: 2 its file
+// list, 3 a file picked (Start, Copy, Delete under it); 0 with a level loaded.
 int texpatch_title_screen(void);
+// EoW's file list: the files drawn now, their heights top first (layout units: 1080 high, y up, 0 in the middle), at
+// most `max`; and the cursor's height (NAN when not seen). Returns how many.
+int texpatch_eow_files(float *ys, int max, float *cursor_y);
 // Changes whenever the wanted look of the known textures changes (prompt style, controller, Hero icon setting):
 // backends re-upload identified textures when it differs from the value they uploaded with.
 uint32_t texpatch_generation(void);

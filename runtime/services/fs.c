@@ -21,6 +21,7 @@
 #include "../platform.h"
 #include "../game_addresses.h"
 #include "../romfs_build.h"
+#include "../saves.h"
 #include "../ui/menu.h"
 
 #define FS_PATH_NOT_FOUND MAKE_RESULT(2, 1)
@@ -1058,6 +1059,9 @@ static Service *open_host_fs(const char *sub) {
         g_save_dir = seed_save;
     }
     snprintf(fs->root, sizeof fs->root, "%s/%s", g_save_dir, sub);
+    // a cut-off import (runtime/saves.c) made whole first: between its two renames the folder isn't there, and the
+    // mkdir below would make an empty one in place of the saves
+    if (strcmp(sub, "sdcard")) saves_finish_dir(fs->root);
     char cmd[1200];
     snprintf(cmd, sizeof cmd, "%s", fs->root);
     for (char *q = cmd + 1; *q; q++)

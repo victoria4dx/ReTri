@@ -70,6 +70,7 @@ typedef struct {
     // on by default on integrated GPUs only (device.c; LARECOMP_VK_LEAN_USAGE / LARECOMP_VK_SMAA_STENCIL /
     // LARECOMP_NO_FRAME_CLEAR =0 / =1 override):
     bool lean_usage;      // colour images list their view formats instead of a bare MUTABLE_FORMAT (textures.c create_image)
+    bool stencil_export;  // VK_EXT_shader_stencil_export (exec.c sharp_ui_depth)
     bool smaa_stencil;    // SMAA's weights pass only where the edge pass found edges (exec.c post_process)
     bool no_frame_clear;  // scene targets not cleared at their first use in each frame (textures.c renderer_texture_frame_fresh)
     // window
@@ -130,6 +131,7 @@ typedef struct TexBackend {
     bool two_d;          // (scalable) another game's 1080-line 2D: the frame's scale times output_scale_2d (tex_2d)
     bool shadow;         // (scalable) the game's shadow map: at its own scale (textures.c tex_shadow)
     bool rift_map;       // (scalable) EoW's rift map: at its own scale (textures.c tex_rift_map)
+    bool out;            // (scalable) a presented image at the window's size: sharp UI (textures.c tex_out)
     uint64_t touched_frame, frame_cleared;
     uint32_t level_gen;
     float sx, sy;        // the scale the contents were drawn at (scalable textures)

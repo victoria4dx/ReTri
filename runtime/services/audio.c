@@ -10,6 +10,7 @@
 
 #include "../hle.h"
 #include "../settings.h"
+#include "../menu_sfx.h"
 #include "../ipc.h"
 
 // ------------------------------------------------------------------ audren: a CPU mixer modelled on
@@ -89,7 +90,8 @@ typedef struct {
     uint8_t sink_used, sink_inputs, sink_input[6];
     Effect *fx;
     SDL_AudioStream *stream;
-    int out_ch;  // channels sent to the stream: 2, or 6 with Audio > Output 5.1
+    int out_ch;  // channels sent to the stream: 2, or 6 with Audio > Output 5.1 on a device with 6 or more
+    int out_sel;  // what Audio > Output asked for when the stream was opened: 2 or 6
     FILE *wav;
     uint32_t wav_bytes;
     int wav_ch;
@@ -641,6 +643,23 @@ static void wav_header(FILE *f, uint32_t bytes, int ch) {
 
 static void renderer_open_stream(Renderer *r);
 
+// 5.1 on a device with fewer channels (a stereo device under WASAPI or iOS: the system mixer's count) got SDL's own
+// 5.1 -> stereo matrix, which scales the fronts by 0.29 and the centre by 0.21 so nothing can clip: about 10 dB under
+// Stereo. Such a device gets our stereo downmix instead, the same as Output = Stereo. Checked when the stream opens
+// and again every second (the default device can change under the stream). True when out_ch changed.
+static bool fit_out_to_device(Renderer *r) {
+    if (!r->stream || r->out_sel != 6) return false;
+    SDL_AudioSpec dev;
+    if (!SDL_GetAudioDeviceFormat(SDL_GetAudioStreamDevice(r->stream), &dev, NULL) || dev.channels <= 0) return false;
+    int ch = dev.channels >= 6 ? 6 : 2;
+    if (ch == r->out_ch) return false;
+    SDL_AudioSpec spec = {SDL_AUDIO_F32, ch, (int)r->sample_rate};
+    if (!SDL_SetAudioStreamFormat(r->stream, &spec, NULL)) return false;
+    LOG("[audren] Output 5.1, device %d ch: sending %s\n", dev.channels, ch == 6 ? "5.1" : "our stereo downmix");
+    r->out_ch = ch;
+    return true;
+}
+
 // Queued audio to keep ahead of the device, in bytes: >= 2 device periods. *period: one device period, in bytes.
 static int queue_target(Renderer *r, uint32_t N, int *period) {
     int fb = (int)(N * r->out_ch * sizeof(float)), target = 4 * fb;
@@ -651,26 +670,50 @@ static int queue_target(Renderer *r, uint32_t N, int *period) {
         int t = (2 * dev_frames * (int)r->sample_rate / (dev.freq ? dev.freq : 48000) + (int)N) * r->out_ch * (int)sizeof(float);
         if (t > target) target = t;
         *period = dev_frames * (int)r->sample_rate / (dev.freq ? dev.freq : 48000) * r->out_ch * (int)sizeof(float);
-        LOG("[audren] device %d Hz, %d ch, %d frames/period; %d ch out, queue target %d samples\n", dev.freq,
-            dev.channels, dev_frames, r->out_ch, target / (r->out_ch * (int)sizeof(float)));
+        LOG("[audren] device %d Hz, %d ch, %d frames/period (%s); %d ch out, queue target %d samples\n", dev.freq,
+            dev.channels, dev_frames, SDL_GetCurrentAudioDriver() ? SDL_GetCurrentAudioDriver() : "?", r->out_ch,
+            target / (r->out_ch * (int)sizeof(float)));
     }
     return target;
 }
 
+// LARECOMP_AUDIO_QLOG=1 (test): once a second, the queue the renderer saw before each frame (min/max, in samples),
+// frames rendered, catch-ups, waits ahead, the latest wake (ms), and the device's pulls that found the stream short.
+static atomic_int g_q_short, g_q_short_bytes, g_q_pulls;
+static void SDLCALL q_get_cb(void *ud, SDL_AudioStream *st, int additional, int total) {
+    (void)ud, (void)st, (void)total;
+    atomic_fetch_add(&g_q_pulls, 1);
+    if (additional > 0) atomic_fetch_add(&g_q_short, 1), atomic_fetch_add(&g_q_short_bytes, additional);
+}
+
 static void *renderer_tick(void *arg) {
     Renderer *r = arg;
+    static int qlog = -1;
+    if (qlog < 0) qlog = getenv("LARECOMP_AUDIO_QLOG") ? 1 : 0;
+    int qmin = 1 << 30, qmax = 0, qn = 0, qcatch = 0, qahead = 0, qpair = 0;
+    uint64_t qlate = 0, qt0 = 0, qlast = 0;
+    SDL_AudioStream *qst = NULL;
     float out[6 * 4096];
     uint32_t N = r->sample_count > 4096 ? 4096 : r->sample_count;
     uint64_t next = 0;
-    struct timespec now;
+    const uint64_t frame_ns = (uint64_t)N * 1000000000ull / r->sample_rate;
+    bool filling = false;
+    int fill_left = 0;
+    uint64_t fill_hold = 0;
     int period = 0, target = queue_target(r, N, &period);
+    // (the game's audio clock: SDL's device thread runs higher)
+    if (!SDL_SetCurrentThreadPriority(SDL_THREAD_PRIORITY_HIGH)) LOG("[audren] thread priority stays: %s\n", SDL_GetError());
+    unsigned checks = 0;
     while (!r->quit) {
         // Audio > Output changed: reopen the stream with the new channel count (what is queued is dropped)
-        if (r->out_ch != (g_settings.audio_out == AUDIO_OUT_51 ? 6 : 2)) {
+        if (r->out_sel != (g_settings.audio_out == AUDIO_OUT_51 ? 6 : 2)) {
             audio_track_lock(true);  // (audio_set_background walks the streams)
             if (r->stream) SDL_DestroyAudioStream(r->stream), r->stream = NULL;
             renderer_open_stream(r);
             audio_track_lock(false);
+            target = queue_target(r, N, &period);
+            qst = NULL;  // (QLOG: a new stream can reuse the old one's address)
+        } else if (++checks % 200 == 0 && fit_out_to_device(r)) {  // (about a second)
             target = queue_target(r, N, &period);
         }
         int frame_bytes = (int)(N * r->out_ch * sizeof(float));
@@ -679,28 +722,60 @@ static void *renderer_tick(void *arg) {
         // frames in a row every 21 ms) and the game updated every 21 ms: a memory pool detach (EoW polls its state every
         // 5 ms on the game's thread, waiting for the next update) took 20-40 ms - a 30-47 ms frame every few seconds
         // in play at 5120x1440, game and GPU idle. So the frames keep their own clock (one per N samples), the queue
-        // a guard: a period under the target renders at once (catching up), a period over it waits for the device.
+        // a guard: a period under the target renders at once until the target is queued again (catching up), a period
+        // over it waits for the device.
+        // On a Windows PC (WASAPI, 480-sample pulls) the queue was a frame short of a pull 35 times a second, 240 samples
+        // of silence each: this thread woke up to 10 ms late (nanosleep), and one frame of catch-up per wake never
+        // refilled the queue (166 frames a second instead of 200). So the waits are plat_sleep_until_ns (Windows: a
+        // high-resolution timer), the thread runs at high priority, and a catch-up renders until the target is queued.
+        // A catch-up renders at most the frames the target needs (and a couple more): frames that don't queue (an SDL
+        // error) hold it off for a device period. After a wait ahead the clock restarts a frame from now (one frame
+        // now, the next a frame later): with no clock, the frame after the wait went out at once too, pushing the
+        // queue straight back over the ceiling - pairs of frames each device period, the bursts this clock removed.
+        uint64_t t = plat_now_ns();
         if (r->stream) {
-            clock_gettime(CLOCK_MONOTONIC, &now);
-            uint64_t t = now.tv_sec * 1000000000ull + now.tv_nsec;
             int q = SDL_GetAudioStreamQueued(r->stream);
-            if (!next || q < target - period) next = t;  // (behind: now)
-            else if (next > t) {
-                struct timespec ts = {0, (long)(next - t)};
-                nanosleep(&ts, NULL);
+            if (q < 0) q = target;  // (an error: the clock alone)
+            if (qlog) {
+                if (qst != r->stream) qst = r->stream, SDL_SetAudioStreamGetCallback(qst, q_get_cb, NULL);
+                int qs = q / (r->out_ch * (int)sizeof(float));
+                if (qs < qmin) qmin = qs;
+                if (qs > qmax) qmax = qs;
+                if (next && t > next && t - next > qlate) qlate = t - next;
+                if (q < target - period) qcatch++;
+                if (!qt0) qt0 = t;
+                if (t - qt0 >= 1000000000ull) {
+                    LOG("[audren] q %d..%d samples (target %d, period %d), %d frames (%d close), %d catch-ups, %d ahead,"
+                        " late %.1f ms; device pulls %d, short %d (%d samples)\n", qmin, qmax, target / (r->out_ch * 4),
+                        period / (r->out_ch * 4), qn, qpair, qcatch, qahead, qlate / 1e6, atomic_exchange(&g_q_pulls, 0),
+                        atomic_exchange(&g_q_short, 0), atomic_exchange(&g_q_short_bytes, 0) / (r->out_ch * 4));
+                    qmin = 1 << 30, qmax = qn = qpair = qcatch = qahead = 0, qlate = 0, qt0 = t;
+                }
+                qn++;
             }
+            if (q >= target) filling = false;
+            else if (!filling && q < target - period && t >= fill_hold)
+                filling = true, fill_left = (target - q) / frame_bytes + 2;
+            if (filling && fill_left-- <= 0)  // (the frames didn't queue)
+                filling = false, fill_hold = t + (uint64_t)(period / (r->out_ch * (int)sizeof(float))) * 1000000000ull / r->sample_rate;
+            if (!next || filling) next = t;  // (behind: now, until the target is queued)
+            else if (next > t) plat_sleep_until_ns(next);
+            bool waited = false;
             while (SDL_GetAudioStreamQueued(r->stream) >= target + period && !r->quit) {  // (ahead of the device's clock)
-                struct timespec ts = {0, 1000000};
-                nanosleep(&ts, NULL);
-                next = 0;
+                plat_sleep_until_ns(plat_now_ns() + 1000000);
+                waited = true;
             }
-            if (next) next += (uint64_t)N * 1000000000ull / r->sample_rate;
+            if (waited) next = plat_now_ns() + frame_ns, qahead++;
+            else next += frame_ns;
+            if (qlog) {
+                uint64_t tr = plat_now_ns();
+                if (qlast && tr - qlast < frame_ns / 4) qpair++;
+                qlast = tr;
+            }
         } else {
-            clock_gettime(CLOCK_MONOTONIC, &now);
-            uint64_t t = now.tv_sec * 1000000000ull + now.tv_nsec;
             if (!next) next = t;
-            if (next > t) { struct timespec ts = {0, (long)(next - t)}; nanosleep(&ts, NULL); }
-            next += (uint64_t)N * 1000000000ull / r->sample_rate;
+            if (next > t) plat_sleep_until_ns(next);
+            next += frame_ns;
         }
         pthread_mutex_lock(&r->lock);
         if (r->state == 0) {
@@ -1003,16 +1078,27 @@ static void request_update(Renderer *r, IpcReq *req, IpcResp *resp) {
     (void)resp;
 }
 
-// 5.1: the stream takes the sink's six channels and SDL fits them to the device (a stereo device gets SDL's own
-// downmix). Stereo: our downmix above, as before.
+// 5.1: the stream takes the sink's six channels and SDL fits them to the device; a device with fewer than six gets
+// our stereo downmix (fit_out_to_device). Stereo: our downmix above, as before. The device takes the channel count of
+// the first stream opened on it, so the menu sounds' stream (runtime/menu_sfx.c) asks for the same count and is closed
+// here when it doesn't.
 static void renderer_open_stream(Renderer *r) {
-    r->out_ch = g_settings.audio_out == AUDIO_OUT_51 ? 6 : 2;
+    r->out_ch = r->out_sel = g_settings.audio_out == AUDIO_OUT_51 ? 6 : 2;
     if (getenv("LARECOMP_NO_AUDIO") && strcmp(getenv("LARECOMP_NO_AUDIO"), "0")) return;
     if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) { LOG("[audren] SDL audio init failed: %s\n", SDL_GetError()); return; }
+    menu_sfx_match_output();  // (its stream would keep the device at the other channel count)
+    // LARECOMP_AUDIO_DEVICE_CH=n (test): a stream of n channels holds the device first, so it runs at n channels as a
+    // device that has only n would (the 5.1 -> stereo path on a Mac, whose CoreAudio takes any count it is asked for)
+    static SDL_AudioStream *hold;
+    if (!hold && getenv("LARECOMP_AUDIO_DEVICE_CH") && atoi(getenv("LARECOMP_AUDIO_DEVICE_CH")) > 0) {
+        SDL_AudioSpec hs = {SDL_AUDIO_F32, atoi(getenv("LARECOMP_AUDIO_DEVICE_CH")), (int)r->sample_rate};
+        hold = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &hs, NULL, NULL);
+    }
     SDL_AudioSpec spec = {SDL_AUDIO_F32, r->out_ch, (int)r->sample_rate};
     r->stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, NULL, NULL);
     if (!r->stream) { LOG("[audren] SDL audio open failed: %s\n", SDL_GetError()); return; }
     if (getenv("LARECOMP_AUDIO_GAIN")) SDL_SetAudioStreamGain(r->stream, (float)atof(getenv("LARECOMP_AUDIO_GAIN")));
+    fit_out_to_device(r);
     if (!audio_paused()) SDL_ResumeAudioStreamDevice(r->stream);  // (opened paused: in the background it stays so)
 }
 

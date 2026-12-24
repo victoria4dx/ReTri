@@ -59,6 +59,7 @@ extern "C" void plat_sleep_until_ns(uint64_t t) { auto now=plat_now_ns(); if(t>n
 extern "C" intptr_t plat_spawn(const char *const *a,const char *l,bool append) { return start_cb(a,l,append); }
 extern "C" int plat_proc_wait(intptr_t p,bool block) { return wait_cb(p,block); }
 extern "C" void plat_proc_kill(intptr_t p) { kill_cb(p); }
+extern "C" void plat_system_info(PlatSysInfo *si) { *si = PlatSysInfo{}; }  // (RAM unknown: test_gamebuild_resume.py tests the rest)
 #include "gen/lasgen.h"
 #include <cstring>
 // The game code generator (runtime/gen/, in-process): a fixture writing three tiny files and a table per module

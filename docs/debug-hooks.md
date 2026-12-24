@@ -88,10 +88,13 @@ eowrecomp --play --data-dir ~/Games/ReTri --no-update-check --set resolution=2x
 | `LARECOMP_DATA_ROOT` | folder | Use this folder as the data folder (game files copy, settings, saves, caches). Same as `--data-dir`. |
 | `LARECOMP_NO_AUDIO` | 1 / 0 | No audio output at all (game and menu sounds). `0` keeps sound. |
 | `LARECOMP_NO_MOVIE_AUDIO` | 1 | Play movies without their audio track. |
+| `LARECOMP_AUDIO_DEVICE_CH` | channel count | Open the audio device at this many channels first, as a device that has only that many would run (for testing Output 5.1 on a stereo device). |
+| `LARECOMP_AUDIO_QLOG` | 1 | Once a second, log the game audio queue: its smallest and largest size before each frame, frames rendered, catch-ups, the latest wake, and how many of the device's pulls found it short (each one is a gap of silence). |
 | `LARECOMP_WINDOW` | `WxH` | Window size in points (default: the remembered size, else 1280x720). Also stops fullscreen. |
 | `LARECOMP_WINDOW_POS` | `x,y` | Mac: window position. |
 | `LARECOMP_HIDDEN` | 1 | Never show the window: renders off screen without taking focus. The game also keeps running when unfocused. |
 | `LARECOMP_SCALE` | number | Force the render height in units of 1080 lines (`0.5` = 540 lines, `1` = 1080, `2` = 2160). Overrides the resolution setting. |
+| `LARECOMP_SHARP_UI` | 0 / 1 | `0`: draw the HUD, text and menus at the render resolution, as before. By default they are drawn at the window's size whenever the game image is enlarged. |
 | `LARECOMP_PRESENT_AREA` | 0 | Downscale with one bilinear tap again (as before the area average) when the game renders larger than the window. For A/B shots. |
 | `LARECOMP_WINDOW_SHOT` | frame | Save the final window image (game and menus) at that frame. |
 | `LARECOMP_SHOT_PATH` | file path | Where `LARECOMP_WINDOW_SHOT` (and the start screen shot) is saved. Default `build/window.png`. |
@@ -204,7 +207,7 @@ on a scratch save.
 
 | Variable | Values | What it does |
 |---|---|---|
-| `LARECOMP_SETTING_AT` | `frame:key=value,...` | Change an in-game menu setting at that frame. Keys: `blur_removal`, `frame_interp` (0 / 1), `text_speed` (0-2), `shadows` (0-5: Off, 0.5x, Default, 2x, 3x, 4x), `screen_filter` (0-3), `fps` (Resolution's FPS, 30 / 60), `fps_target` (Dynamic resolution's, 30 / 60), `dyn_res` (0 / 1). |
+| `LARECOMP_SETTING_AT` | `frame:key=value,...` | Change an in-game menu setting at that frame. Keys: `blur_removal`, `frame_interp` (0 / 1), `text_speed` (0-2), `shadows` (0-5: Off, 0.5x, Default, 2x, 3x, 4x), `screen_filter` (0-3), `fps` (Resolution's FPS, 30 / 60), `fps_target` (Dynamic resolution's, 30 / 60), `dyn_res` (0 / 1), `audio_out` (0 Stereo, 1 5.1). |
 | `LARECOMP_BLUR_REMOVAL` | 0 / 1 | Override the blur removal setting. |
 | `LARECOMP_PROMPTS` | `xbox`, `playstation`, `nintendo`, other = auto | Force the button icon style. |
 | `LARECOMP_MENU_AT` | frame | Open the overlay menu at that frame. |
@@ -239,6 +242,7 @@ All of these write to the log (`eowrecomp.log` in the data folder, or next to `e
 | `LARECOMP_LOG_FILES` | 1 | Log each game file read. |
 | `LARECOMP_LOG_INTERVAL` | 1 | Log each change of the game's present interval (its 60 / 30 fps mode). |
 | `LARECOMP_LOG_DYNRES` | 1 | Log every dynamic resolution decision, not only the steps. |
+| `LARECOMP_LOG_SHARP_UI` | 1 | Log every frame's sharp UI step (the scene upscaled before the HUD) and the sizes it goes by. |
 | `LARECOMP_METAL_HUD` | 1 | Mac, iPhone and iPad. Set by the app itself when it starts with the Metal HUD setting on; not needed by hand. |
 | `LARECOMP_FNPROF` | `from:to` (frames) | Sample which game functions run between those frames, to `build/fnprof.txt`. `0:<to>` starts at process start. |
 | `LARECOMP_FNPROF_EVERY` | frames | Also write that file every that many frames, for runs that end before `to` (the warp tour). |
@@ -246,9 +250,24 @@ All of these write to the log (`eowrecomp.log` in the data folder, or next to `e
 | `LARECOMP_DEBUG_FRAMES` | count | With `LARECOMP_DEBUG_FRAME` (Vulkan): dump that many frames in a row. |
 | `LARECOMP_LOG_FSHASH` | 1 | In the debug frame: log each fragment shader's hash (for `LARECOMP_SKIP_FSHASH`). |
 | `LARECOMP_SKIP_FSHASH` | `hash,hash,...` (hex) | Drop draws that use these fragment shaders, to find which draw makes what. |
+| `LARECOMP_NO_BLOOM` | 1 | Echoes of Wisdom: bloom off whatever the Video tab says (drops the draw that starts it). |
 | `LARECOMP_DUMP_SHADERS` | 1 | Write each program's game shader code to `build/shaders/` (Metal). |
 | `LARECOMP_SAVE_MSL` | 1 | Write translated shaders to `build/msl/` (Metal) or `build/glsl/` (Vulkan), with the source pc as comments. |
 | `LARECOMP_HLE_SKIP` | text | Turn off the host replacement of game functions whose name contains this text. |
+
+### Crash reports
+
+Only in builds made with `CRASH_REPORTS=1` (release and nightly CI with the `SENTRY_DSN` secret; locally `make
+deps-sentry` first). See `runtime/crashreport.cpp`.
+
+| Variable | Values | What it does |
+|---|---|---|
+| `LARECOMP_SENTRY_DSN` | DSN | Report to this project instead of the build's (a `CRASH_REPORTS=1` build without a DSN reports only with this). |
+| `LARECOMP_SENTRY_ENABLED` | 0 | No crash reporting this run. |
+| `LARECOMP_SENTRY_DEBUG` | 1 | sentry-native's own log lines in the log. |
+| `LARECOMP_SENTRY_ENVIRONMENT` | name | The reports' environment instead of the build's (`release`, `nightly`, `development`). |
+| `LARECOMP_CRASH_TEST` | `segv`, `abort` or `fatal`, then `:<seconds>` | Crash on purpose after that many seconds (default 5), to test the whole path. |
+| `LARECOMP_CRASH_CONSENT_TEST` | `enable` / `disable` | Press that button in the consent window a moment after it opens. |
 
 ## Rendering (shared)
 
@@ -329,6 +348,8 @@ The per-GPU default switches are explained, with the GPUs they were tested on, i
 | `LARECOMP_VK_LEAN_USAGE` | 0 / 1 | Fewer image usage flags. Default on for integrated GPUs. |
 | `LARECOMP_VK_SMAA_STENCIL` | 0 / 1 | Stencil-masked SMAA. Default on for integrated GPUs. |
 | `LARECOMP_VK_RING_SYSMEM` | 1 | Put the upload ring in system memory (tests a GPU without resizable BAR). |
+| `LARECOMP_VK_RING_CHUNKS` | n | Give the upload ring no more than n 64 MB chunks (tests a PC with little memory, issue #274). At least 2: with 1 the first upload that needs a second chunk stops the game. |
+| `LARECOMP_VK_RING_CHUNK_MB` | MB | Size of the upload ring's chunks (default 64). With `LARECOMP_VK_RING_CHUNKS`, ordinary loads fill a small ring (issue #274). |
 | `LARECOMP_VK_GPU_TIMER` | 0 | No GPU timer. Dynamic resolution then goes by frame times. |
 | `LARECOMP_VK_COUNTER` | `cpu`, `frozen`, `legacy` | How the game's GPU timing counters are filled. |
 | `LARECOMP_VK_PROF` | 1 | Log time per present stage. |
@@ -353,6 +374,7 @@ The per-GPU default switches are explained, with the GPUs they were tested on, i
 | `LARECOMP_INTERP_HZ` | Hz | Use this display refresh rate for frame generation instead of the one reported. |
 | `LARECOMP_PCORE` | 0 | Linux / Windows: no pinning to performance cores. |
 | `LARECOMP_PCORE_GUEST` | 0 | Linux: let game threads run on all cores. |
+| `LARECOMP_AVX512` | 0 | x86-64: the plain loops also on a CPU with AVX-512 (`runtime/avx512.h`; the results are the same). The log's `[info]` line says `AVX-512` when it's used. |
 | `LARECOMP_THREAD_QOS` | 0 | macOS: don't raise game threads' QoS class. |
 
 ## Game-code build

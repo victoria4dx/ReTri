@@ -22,6 +22,7 @@
 #include "osk.h"
 #include "pad_nav.h"
 #include "plastic.h"
+#include "notice.h"
 #include "mobile/touch_ui.h"
 #ifdef __APPLE__
 #include "imgui_impl_metal.h"
@@ -69,6 +70,7 @@ bool warp_other_tab_close_pressed(void);  // warp_other_tab.mm: the same two, an
 bool warp_other_tab_took_back(void);
 #include "../input_bind.h"
 #include "../livesplit.h"
+#include "../crashreport.h"
 #include "../paths.h"
 #include "../platform.h"
 #if PLAT_TOUCH
@@ -132,6 +134,9 @@ static void page_open(int page);
 // Save Editor have their own for EoW: cheats.mm, save_editor.mm) and without Reset (only LA's reboot is known to work
 // - as Quit's Return to Launcher)
 static bool bar_shown(int e) {
+    // (iPhone / iPad: apps don't quit themselves, and another game has no Return to Launcher: its Quit question would
+    // only hold Cancel)
+    if (e == BAR_QUIT && PLAT_IOS && game_other()) return false;
     if (e == BAR_RANDO && !RANDO_ON) return false;  // (waiting for the EoW randomizer: runtime/rando.h)
     return !game_other() || e != BAR_RESET;  // (EoW's Cosmetics: its own rows, tab_cosmetics_other)
 }
@@ -914,6 +919,13 @@ static void tab_display(void) {
                "The shadows that objects and characters cast. 2x to 4x draw them at that many times the Switch's "
                "resolution, so their edges are sharper. Higher uses more graphics memory. 0.5x is faster with blockier "
                "edges. Off removes them.");
+    if (!la) {  // (a live preview like the rows above: the bloom is easiest to judge on the game itself)
+        static const char *bloom[] = {LN("Off"), LN("On")};
+        int bi = g_settings.bloom ? 1 : 0;
+        preview_text(LN("Configure the glow around bright lights and surfaces."), NULL);
+        if (opt_preview("Bloom", &bi, bloom, 2, 1, "The glow around bright lights and surfaces. Off removes it."))
+            g_settings.bloom = bi != 0;
+    }
 
     if (la) opt_section("Experimental");  // (user 2026-11-12)
     if (la) opt_toggle("Frame Generation", &g_settings.frame_interp, false,
@@ -1132,7 +1144,7 @@ static void ask_popup(float scale) {
             done = true;
             set_open(false);
         }
-#if !PLAT_TOUCH  // (phone apps don't quit themselves)
+#if !PLAT_IOS  // (iPhone / iPad apps don't quit themselves)
         ImGui::SameLine();
         if (ImGui::Button(L("Quit"), bs)) {
             LOG("[menu] quit: to the desktop\n");
@@ -1169,6 +1181,64 @@ static void notice_take(void) {
     if (!g_open.load()) set_open(true), g_notice_closes = true;
     g_page = -1;  // (over the bar)
 }
+// Crash reports (runtime/crashreport.h): what a report holds - the consent question and the Settings row (notice.mm)
+extern "C" const char *crash_report_text(void) {
+    static char t[1200];
+    snprintf(t, sizeof t, "%s\n%s", L("Sends a report to the developers when the game crashes. A report holds:"),
+             L("- Operating system version\n- CPU type\n- GPU and driver version\n- File paths (may include your account "
+               "name)\n- Stack trace\n- The game's log"));
+    return t;
+}
+
+// The one-time question, while the player hasn't answered (crashreport_should_ask): on the start screen when it
+// opens, in game when the menu first opens (it never waits in front of the game). title: the heading's font. True
+// when answered.
+extern "C" bool crash_consent_popup(float s, ImFont *title) {
+    if (crashreport_should_ask() && !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId)) ImGui::OpenPopup("##crashreports");
+    ImVec2 ds = ImGui::GetIO().DisplaySize;
+    ImGui::SetNextWindowPos(ImVec2(ds.x * 0.5f, ds.y * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowSize(ImVec2(fminf(ds.x * 0.8f, 760 * s), 0));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(36 * s, 28 * s));
+    bool open = ImGui::BeginPopupModal("##crashreports", NULL, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
+                                       ImGuiWindowFlags_NoMove | ImGuiWindowFlags_AlwaysAutoResize);
+    ImGui::PopStyleVar();
+    if (!open) return false;
+    // The cursor on Enable, lit, whenever no button here has it: when it opens (on the start screen no button had it,
+    // and A did nothing) and when the first setup's page behind takes it for its first row a few frames later
+    bool refocus = !ImGui::IsWindowFocused() || ImGui::IsWindowAppearing() || !ImGui::GetFocusID();
+    if (refocus) ImGui::SetWindowFocus();
+    ImGui::PushTextWrapPos(0);
+    if (title) ImGui::PushFont(title);
+    ImGui::TextColored(plastic_col(plastic_theme().title), "%s", L("Send crash reports?"));
+    if (title) ImGui::PopFont();
+    ImGui::Spacing();
+    ImGui::TextUnformatted(crash_report_text());
+    ImGui::Spacing();
+    ImGui::TextColored(plastic_col(plastic_theme().text_dim), "%s", L("You can change this any time in Settings."));
+    ImGui::PopTextWrapPos();
+    ImGui::Dummy(ImVec2(0, 14 * s));
+    float bw = 300 * s, gap = 20 * s;
+    ImGui::SetCursorPosX((ImGui::GetWindowWidth() - 2 * bw - gap) * 0.5f);
+    int pick = -1;
+    // LARECOMP_CRASH_CONSENT_TEST=enable / disable (test): presses that button a few frames after the window opens
+    static const char *test = getenv("LARECOMP_CRASH_CONSENT_TEST");
+    static int frames;
+    bool auto_press = test && ++frames == 20;
+    if (ImGui::Button(L("Enable"), ImVec2(bw, 44 * s)) || (auto_press && !strcmp(test, "enable"))) pick = 1;
+    // (lit after SetFocusID, which hides the cursor when the last input was the mouse)
+    if (refocus) ImGui::SetFocusID(ImGui::GetItemID(), ImGui::GetCurrentWindow()), ImGui::SetNavCursorVisible(true);
+    ImGui::SameLine(0, gap);
+    ImGui::SetItemDefaultFocus();
+    if (ImGui::Button(L("Disable"), ImVec2(bw, 44 * s)) || (auto_press && !strcmp(test, "disable"))) pick = 0;
+    if (pick >= 0) {
+        menu_sfx_play(MENU_SFX_DECIDE);
+        crashreport_set(pick == 1);
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::EndPopup();
+    return pick >= 0;
+}
+
 static void notice_popup(float scale) {
     if (g_notice.empty()) return;
     if (!ImGui::IsPopupOpen("##notice")) ImGui::OpenPopup("##notice");
@@ -1335,7 +1405,7 @@ static void keyboard_draw(ImGuiIO &io, float scale) {
 #endif
     ImGui::GetBackgroundDrawList()->AddRectFilled(ImVec2(0, 0), io.DisplaySize,
                                                   IM_COL32(0, 0, 0, (int)(plastic_theme().dim * 255)));
-    float w = fminf(io.DisplaySize.x * 0.9f, 1100 * scale);
+    float w = osk_window_width(scale, PLAT_TOUCH && !plat_touch_tablet());
     ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
     ImGui::SetNextWindowSize(ImVec2(w, 0), ImGuiCond_Always);
     ImGui::Begin("##kbd", NULL, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
@@ -1541,16 +1611,16 @@ static void tabs_body(float scale, bool in_game, void (*prelaunch)(float), int o
     if (prelaunch) tabs[ntabs++] = {LN("System"), -1, true};
     static const char *names[] = {LN("Video"), LN("Audio"), LN("Save Editor"), LN("Randomizer"), LN("Warp"),
                                   LN("Cheats"), LN("Gameplay"), LN("Cosmetics"), PLAT_TOUCH ? LN("Controller") : LN("Controls"), LN("Quit"),
-                                  LN("Touch"), LN("General")};
+                                  LN("Touch"), LN("General"), LN("Interface")};
     // General, Controls, Video, Audio, Gameplay (ids stay: test hooks; General leads, after the start screen's System -
     // user 2026-11-11). Warp, Save Editor and Quit are the in-game menu bar's own entries (only usable in a save - user
     // 2026-11-03); the Randomizer is the bar's entry in game and its own row on the start screen (user 2026-11-09);
     // Cosmetics and Cheats are the bar's entries too, and not on the start screen (user 2026-11-11). Touch screens:
-    // Touch after General
+    // Touch after General. Interface after Gameplay (as on LAS, 2026-12-06)
 #if PLAT_TOUCH
-    static const int order[] = {11, 10, 8, 0, 1, 6};
+    static const int order[] = {11, 10, 8, 0, 1, 6, 12};
 #else
-    static const int order[] = {11, 8, 0, 1, 6};
+    static const int order[] = {11, 8, 0, 1, 6, 12};
 #endif
     int keep_tab = g_tab;  // (one page alone: the Settings window's tab stays as it was)
     if (only != -1000) tabs[ntabs++] = {names[only], only, true}, g_tab = only;
@@ -1740,6 +1810,7 @@ static void tabs_body(float scale, bool in_game, void (*prelaunch)(float), int o
         case 5: cheats_draw(scale); break;
         case 6: difficulty_draw(scale); break;
         case 11: general_draw(scale); break;
+        case 12: interface_draw(scale); break;
         case 7: tab_cosmetics(); break;
         case 8: controls_tab_draw(scale); break;
 #if PLAT_TOUCH
@@ -1824,36 +1895,6 @@ static void bar_entry(ImDrawList *dl, float x, float y, float w, float ph, float
                 sel ? pt.text_sel : pt.text, name);
 }
 
-// The bar as a picture at the cursor, as wide as width at most, Settings lit: the start screen's note on opening the
-// menu (launcher.mm menu_tip) shows what opens. In the current font, shrunk to fit.
-void menu_bar_picture(float width, float scale) {
-    float fs = ImGui::GetFontSize(), natural = 0;
-    for (int e = 0; e < BAR_CLOSE; e++) if (bar_shown(e)) natural += ImGui::CalcTextSize(L(g_bar_names[e])).x + (2 * 22 + 10) * scale;
-    natural += 2 * 30 * scale + fs + 20 * scale;  // (the frame's insets and the X)
-    float k = fminf(1.0f, width / natural), s = scale * k, w = natural * k;
-    fs *= k;
-    float in = 30 * s, ph = fs + 20 * s, pad = 22 * s, gap = 10 * s, bh = ph + 2 * in;
-    ImVec2 a = ImGui::GetCursorScreenPos();
-    a.x += (width - w) * 0.5f;
-    ImGui::Dummy(ImVec2(width, bh));
-    ImDrawList *dl = ImGui::GetWindowDrawList();
-    plastic_panel(dl, a, ImVec2(a.x + w, a.y + bh), s);
-    float x = a.x + in, y = a.y + in;
-    for (int e = 0; e < BAR_CLOSE; e++) {
-        if (!bar_shown(e)) continue;
-        float ew = ImGui::CalcTextSize(L(g_bar_names[e])).x * k + 2 * pad;
-        bar_entry(dl, x, y, ew, ph, pad, fs, e == BAR_SETTINGS, false, L(g_bar_names[e]), s);
-        x += ew + gap;
-    }
-    // the close X (as plastic_close_button draws it)
-    const PlasticTheme &pt = plastic_theme();
-    float bx = ph, m = bx * 0.32f, th = 2.6f * s * 1.5f, dy = -1 * s;
-    ImVec2 p(a.x + w - in - bx, y);
-    plastic_pill(dl, p, ImVec2(p.x + bx, p.y + bx), bx * 0.5f, pt.row, 6 * s, 1.0f, s, false);
-    dl->AddLine(ImVec2(p.x + m, p.y + m + dy), ImVec2(p.x + bx - m, p.y + bx - m + dy), pt.text, th);
-    dl->AddLine(ImVec2(p.x + bx - m, p.y + m + dy), ImVec2(p.x + m, p.y + bx - m + dy), pt.text, th);
-}
-
 static double g_bar_t0 = -1;  // when the bar began to drop (-1: not shown - the menu is closed or a page is open)
 static void bar_draw(ImGuiIO &io, float scale) {
     const PlasticTheme &pt = plastic_theme();
@@ -1873,7 +1914,9 @@ static void bar_draw(ImGuiIO &io, float scale) {
     ImDrawList *dl = ImGui::GetWindowDrawList();
     ImVec2 wp = ImGui::GetWindowPos(), ws = ImGui::GetWindowSize();
     // the keys
-    if (!ui_text_busy() && g_ask < 0 && g_notice.empty()) {
+    // (not under the crash reports question either: drawn after the bar, it would get the same Return / A - PR #260's
+    // Windows run)
+    if (!ui_text_busy() && g_ask < 0 && g_notice.empty() && !crashreport_should_ask()) {
         auto pressed = [](ImGuiKey a, ImGuiKey b, ImGuiKey c) {
             return ImGui::IsKeyPressed(a) || ImGui::IsKeyPressed(b) || ImGui::IsKeyPressed(c);
         };
@@ -2125,10 +2168,113 @@ static void perf_overlay(float scale) {
     ImGui::PopStyleVar(3);
 }
 
+// ---- the menu hint (user 2026-12-06): every PLAY, once the game is up, a small notice at the top centre - "Press F1
+// or [pad] Home to open menu" - fades in, stays a few seconds and fades out. In the menu's look (a pill in the theme's
+// colours and rim, the menu's font). It replaced the start screen's popup. The controller part only with a controller
+// connected, named after the player's own shortcut and their controller's family. Opening the menu ends it.
+static std::atomic<bool> g_hint_armed{false};
+static double g_hint_t0 = -1;  // (render thread) the first overlay frame after PLAY; -1: none to show
+static const float kHintDelay = 1.5f, kHintIn = 0.35f, kHintHold = 4.0f, kHintOut = 0.6f;
+extern "C" void menu_hint_arm(void) { g_hint_armed.store(true); }  // launcher.mm, at PLAY
+extern "C" bool input_gamepad_connected(void);                      // hle/input.c
+extern "C" char g_window_shot_request[256];  // (hle/hookshot.c, test: the next frame saved there)
+
+// the notice's opacity now (0: not shown); also starts / ends it
+static float hint_alpha(double now, bool open) {
+    static bool shown;
+    if (g_hint_armed.exchange(false)) g_hint_t0 = now, shown = false;
+    if (g_hint_t0 < 0) return 0;
+    float t = (float)(now - g_hint_t0) - kHintDelay;
+    if (open || t >= kHintIn + kHintHold + kHintOut) {  // (open: the player found the menu)
+        if (shown) fprintf(stderr, "[menu] hint %s after %.2f s\n", open ? "closed by the menu" : "gone", t);
+        g_hint_t0 = -1;
+        return 0;
+    }
+    {   // (test: LARECOMP_MENU_HINT_SHOTS=<dir> - the window halfway in, shown, halfway out and gone)
+        static const char *dir = getenv("LARECOMP_MENU_HINT_SHOTS");
+        static const float at[] = {kHintIn * 0.5f, kHintIn + kHintHold * 0.5f, kHintIn + kHintHold + kHintOut * 0.5f,
+                                   kHintIn + kHintHold + kHintOut - 0.02f};
+        static int next;
+        if (dir && next < 4 && t >= at[next] && !g_window_shot_request[0])
+            snprintf(g_window_shot_request, sizeof g_window_shot_request, "%s/hint_%d_%.2fs.png", dir, next, t), next++;
+    }
+    if (t <= 0) return 0;
+    if (!shown) shown = true, fprintf(stderr, "[menu] hint shown (%.2f s after the first frame)\n", kHintDelay + t);
+    return notice_fade(t, kHintIn, kHintHold, kHintOut);
+}
+
+static void hint_draw(ImVec2 ds, float scale, float alpha) {
+    // the controller's shortcut (the first one set), in its family's words
+    const char *pt = getenv("LARECOMP_PAD_TYPE");  // (test: a family, or none)
+    bool pad = pt ? strcmp(pt, "none") != 0 : input_gamepad_connected();
+    char padname[64] = "";
+    if (pad) {
+        int fam = bind_label_family();
+        for (int i = 0; i < BIND_MENU_COUNT && !padname[0]; i++) {
+            int x = g_bind_menu[i][0], y = g_bind_menu[i][1];
+            if (x < 0) continue;
+            if (y < 0) snprintf(padname, sizeof padname, "%s", L(bind_pad_label(x, fam)));
+            else snprintf(padname, sizeof padname, "%s + %s", L(bind_pad_label(x, fam)), L(bind_pad_label(y, fam)));
+        }
+    }
+    if (PLAT_TOUCH && !padname[0]) return;  // (phones and tablets: the screen's own menu button)
+    // the line in pieces: plain text, and the %s parts in bold (the key; the pad icon and its button)
+    const char *fmt = !padname[0] ? L("Press %s to open menu") : PLAT_TOUCH ? L("Press %s to open menu")
+                                                                            : L("Press %s or %s to open menu");
+    const char *args[2] = {PLAT_TOUCH ? padname : "F1", padname};
+    bool icon[2] = {PLAT_TOUCH, true};
+    struct Seg { std::string s; bool bold, icon; };
+    std::vector<Seg> segs;
+    int n = 0;
+    for (const char *p = fmt; *p;) {
+        const char *q = strstr(p, "%s");
+        if (!q) { segs.push_back({p, false, false}); break; }
+        if (q > p) segs.push_back({std::string(p, q - p), false, false});
+        if (n < 2) segs.push_back({args[n], true, icon[n]}), n++;
+        p = q + 2;
+    }
+
+    const PlasticTheme &th = plastic_theme();
+    ImFont *font = g_menu_font ? g_menu_font : ImGui::GetFont();
+    float fs = 36 * scale, bold = fmaxf(1.8f * scale, 0.9f), ih = fs * 0.78f, gap = fs * 0.22f;
+    float tw = 0;
+    for (const Seg &s : segs) {
+        if (s.icon) tw += ih * 1.55f + gap;
+        tw += font->CalcTextSizeA(fs, FLT_MAX, 0, s.s.c_str()).x + (s.bold ? bold : 0);
+    }
+    float padx = fs * 0.85f, h = fs * 1.75f, y = 28 * scale;
+    ImVec2 a((ds.x - tw) * 0.5f - padx, y), b((ds.x + tw) * 0.5f + padx, y + h);
+    ImDrawList *dl = ImGui::GetForegroundDrawList();
+    ImVec4 fill = th.panel;
+    fill.w = 0.94f * alpha;
+    if (ui_eow_look()) {  // (EoW: as its menu panels, the plum-brown slab in a bronze frame - the pill looked plain grey)
+        ImVec4 p2 = th.panel2, fr = th.frame, fi = th.frame_inner;
+        p2.w = fill.w, fr.w = fi.w = alpha;
+        float in = 4 * scale;
+        plastic_add(dl, a, b, th.corner * 2 * scale, fill, PK_SLAB, 8 * scale, 0.3f, p2, 0, th.mottle * scale);
+        plastic_add(dl, ImVec2(a.x + in, a.y + in), ImVec2(b.x - in, b.y - in), th.corner * 1.5f * scale, fr, PK_RING,
+                    4 * scale, 1.0f, fi, 6 * scale);
+    } else {
+        plastic_pill(dl, a, b, h * 0.5f, fill, 6 * scale, 0.6f, scale, false);
+    }
+    int ai = (int)(alpha * 255);
+    ImU32 text = (th.text & ~IM_COL32_A_MASK) | (ImU32)ai << IM_COL32_A_SHIFT;
+    ImVec4 hv = th.panel;  // (the icon's d-pad and buttons: holes in the pill's colour)
+    hv.w = alpha;
+    ImU32 hole = ImGui::ColorConvertFloat4ToU32(hv);
+    float x = a.x + padx, ty = a.y + (h - fs) * 0.5f - 1 * scale;
+    for (const Seg &s : segs) {
+        if (s.icon) x += notice_pad_icon(dl, ImVec2(x, a.y + h * 0.5f + 1 * scale), ih, text, hole) + gap;
+        dl->AddText(font, fs, ImVec2(x, ty), text, s.s.c_str());
+        if (s.bold) dl->AddText(font, fs, ImVec2(x + bold, ty), text, s.s.c_str());  // (the menu font has no bold)
+        x += font->CalcTextSizeA(fs, FLT_MAX, 0, s.s.c_str()).x + (s.bold ? bold : 0);
+    }
+}
+
 // Whether menu_render draws anything: the menu, the keyboard, an overlay (FPS, run timer, the d-pad cross, the touch
-// controls).
-static bool render_needed(bool open, bool kbd, bool race, bool dpad, bool touch) {
-    return open || kbd || g_settings.show_fps || race || dpad || touch;
+// controls, the menu hint, a device pop-up).
+static bool render_needed(bool open, bool kbd, bool race, bool dpad, bool touch, bool hint, bool pops) {
+    return open || kbd || g_settings.show_fps || race || dpad || touch || hint || pops;
 }
 
 #ifdef __APPLE__
@@ -2144,6 +2290,10 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
     bool kbd = g_kbd.load() == 1;
     bool race = la && race_overlay_wanted();  // (run timer: race_overlay.mm)
     bool dpad = la && !open && dpad_overlay_wanted();
+    float hint_a = hint_alpha(SDL_GetTicksNS() / 1e9, open);  // (the menu hint after PLAY)
+    bool hint = hint_a > 0;
+    notice_poll();  // (controllers that came or went: notice.mm)
+    bool pops = notice_wanted(open || kbd);  // (they wait under the menu)
 #ifdef __APPLE__
     plastic_perf_note(cb, open);  // (LARECOMP_UI_PERF test only)
 #else
@@ -2154,7 +2304,7 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
     // (the stick / D-pad takes the thumb on the Movement row's preview only: on the others the panel may sit over it)
     touch_preview_play(PLAT_TOUCH && open && preview_active() && g_tab == 10 && g_settings.touch_mode != 2 &&
                        !strcmp(preview_label(), "Movement"));
-    if (!render_needed(open, kbd, race, dpad, touch)) {
+    if (!render_needed(open, kbd, race, dpad, touch, hint, pops)) {
         if (g_inited) { pthread_mutex_lock(&q_lock); q_events.clear(); pthread_mutex_unlock(&q_lock); }
         g_ov_same = 0;  // (shown again: built afresh first)
         return;
@@ -2183,7 +2333,7 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
         // (only the FPS counter, the run timer and the d-pad cross; input only reaches ImGui while the menu or the name
         // entry is up)
         // (not the advanced overlay: it changes every frame)
-        if (!open && !kbd && !touch && !(g_settings.show_fps && g_settings.fps_advanced) &&
+        if (!open && !kbd && !touch && !hint && !pops && !(g_settings.show_fps && g_settings.fps_advanced) &&
             race_overlay_key(rk, sizeof rk)) {
             pthread_mutex_lock(&q_lock);
             bool events = !q_events.empty();
@@ -2275,6 +2425,8 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
 
     if (race) race_overlay_draw(io.DisplaySize, g_menu_font_big, scale);
     if (dpad) dpad_overlay_draw(io.DisplaySize, g_font_big ? g_font_big : ImGui::GetFont(), scale);
+    if (hint) hint_draw(io.DisplaySize, scale, hint_a);
+    if (pops) notice_draw(io.DisplaySize, scale, g_menu_font ? g_menu_font : ImGui::GetFont());
     if (touch) touch_draw(ImGui::GetBackgroundDrawList(), io.DisplaySize.x, io.DisplaySize.y, g_font_big ? g_font_big : ImGui::GetFont(),
                           g_menu_font_big ? g_menu_font_big : ImGui::GetFont());
 
@@ -2290,7 +2442,7 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
     } else if (open) {
         // A page open: the bar goes up and the page has the whole screen (user 2026-11-03); B brings the bar down again
         int page = g_page.load();
-        if (page < 0) bar_draw(io, scale), ask_popup(scale), notice_popup(scale);
+        if (page < 0) bar_draw(io, scale), ask_popup(scale), notice_popup(scale), crash_consent_popup(scale, g_menu_font_big);
         else g_bar_t0 = -1;
         static int shown = -1;  // (a page just opened takes ImGui's focus)
         if (page < 0) shown = -1;
@@ -2367,7 +2519,7 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
             // B with nothing focused-deeper goes back to the bar (not the Esc / B that ends typing: typing is from the
             // frame before, so it's still true the frame a field lets go)
             if (!any_popup && !typing && !ui_text_busy() && !controls_ui_took_back() && !rando_tab_took_back() &&
-                !save_editor_took_back() && !(game_other() ? warp_other_tab_took_back() : warp_tab_took_back()) &&
+                !save_editor_took_back() && !interface_took_back() && !(game_other() ? warp_other_tab_took_back() : warp_tab_took_back()) &&
                 ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) &&
                 (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) || ImGui::IsKeyPressed(ImGuiKey_Escape, false)))
                 back = true;
@@ -2394,9 +2546,9 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
             g_ime_send = true;
         }
     }
-    // the pieces (and, the menu open over the game, the small copy of the game image they read): only with the menu or
-    // the name entry up
-    bool pieces = open || kbd || touch_title_box();
+    // the pieces (and, the menu open over the game, the small copy of the game image they read): only with the menu, the
+    // name entry, the menu hint or a device pop-up up
+    bool pieces = open || kbd || touch_title_box() || hint || pops;
 #ifdef __APPLE__
     id<MTLTexture> scene = g_scene;
     g_scene = nil;

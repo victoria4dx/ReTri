@@ -22,7 +22,7 @@
 #define PLAT_TOUCH 1
 #endif
 // PLAT_TOUCH: a phone or tablet - a touch screen and no desktop around the window (runtime/ui/mobile/, the
-// on-screen controls, the menus as cards in the safe area, no Quit / Fullscreen). A phone port sets it to 1 and
+// on-screen controls, the menus as cards in the safe area, no Fullscreen). A phone port sets it to 1 and
 // implements the plat_touch_* functions below.
 #ifdef __ANDROID__
 #define PLAT_TOUCH 1
@@ -186,10 +186,23 @@ const char *plat_symbol(uint64_t pc, uint64_t *offset);
 bool plat_module_name(uint64_t pc, char *out, size_t n);  // the file of the module (exe / library / driver) holding pc
 void plat_print_backtrace(void);
 void plat_fatal_notice(void);  // a fatal error is about to end the process: tell the user (Windows release: message box)
+// plat_fatal_notice's box itself (macOS, Windows, Linux). With crash reports on it is shown by a process of its own,
+// this program started with --crash-notice <text> (runtime/crashreport.h), and the crash goes on to crashpad at once:
+// the dump is written while the box is up, and closing or killing the game can't stop it.
+void plat_fatal_box(const char *text);
 void plat_crash_handler_install(void);  // per thread where the OS needs it (alternate signal stack)
 // Called by the crash handler (runtime/dispatch.c): true = fault handled (watchpoint), resume.
 bool rt_fault_watch(uint64_t fault_addr, uint64_t host_pc);
 void rt_fault_report(const char *what, uint64_t fault_addr, uint64_t host_pc, uint64_t host_lr) __attribute__((noreturn));
+// The same report without the abort: the platform's handler then hands the crash on (crash reports: crashpad) with
+// the fault's own state, so the report shows the crash itself rather than abort()
+void rt_fault_describe(const char *what, uint64_t fault_addr, uint64_t host_pc, uint64_t host_lr);
+// A fatal error (rt_fatal_trace) about to abort, SIGABRT already back at its default: hands it to crashpad when crash
+// reports are on - Linux: crashpad's SIGABRT handler back; Windows: an exception crashpad sees (it doesn't catch
+// abort()); macOS: nothing (crashpad sees the process end)
+void plat_fatal_handoff(void);
+// eowrecomp.log ("" when the output isn't going to one: runs from a terminal)
+const char *plat_log_path(void);
 
 // ---- phones and tablets (PLAT_TOUCH): what the touch layer asks of the port's platform code
 #if PLAT_TOUCH

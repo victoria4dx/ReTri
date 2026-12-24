@@ -253,6 +253,48 @@ static int write_glsl(const char *dir) {
             maxwell_free(s);
         }
     }
+    {   // (fragment, GLSL, quad_lod) a program whose pixels can exit early takes its 2D samples' LOD from the quad's
+        // live pixels (qlod2): @P0 KIL, @P0 EXIT, then TEXS 2D with an implicit LOD. Through quad swaps where
+        // maxwell_glsl_quad_ops is on (#147), else subgroup shuffles. KIL without an early exit (a demote: the pixel
+        // stays as a helper) takes the plain sample.
+        uint64_t kil = 0xe33000000000000full;   // @P0 KIL.T
+        uint64_t pexit = 0xe30000000000000full; // @P0 EXIT
+        uint64_t texs = (0xd8420080a0370208ull & ~(0xfull << 53)) | 1ull << 53;  // TEXS 2D (implicit LOD)
+        for (int q = 0; q < 3; q++) {
+            const Case qc = {.name = q == 2 ? "KIL + TEXS 2D, no early exit: plain sample (fragment)"
+                                    : q ? "KIL + EXIT + TEXS 2D: qlod2 through quad swaps (fragment)"
+                                        : "KIL + EXIT + TEXS 2D: qlod2 through shuffles (fragment)",
+                             .insn = {mov32i(2, 0x3f000000), mov32i(3, 0x3f000000), kil, q == 2 ? texs : pexit, q == 2 ? 0 : texs, 0}};
+            uint64_t prog[16];
+            int m = program(&qc, prog);
+            uint8_t buf[0x80 + sizeof prog] = {0};
+            buf[0x30 + 0x48] = 0xF;
+            memcpy(buf + 0x80, prog, (size_t)m * 8);
+            bool qo = maxwell_glsl_quad_ops;
+            maxwell_glsl_quad_ops = q == 1;
+            ShaderKey key = {0};
+            key.glsl = 1;
+            ShaderInfo *s = maxwell_translate(buf, 0x80 + (size_t)m * 8, STAGE_FRAGMENT, &key);
+            maxwell_glsl_quad_ops = qo;
+            fprintf(names, "%02d_frag %s\n", n + 3 + q, qc.name);
+            const char *why = !s->msl ? s->error
+                : q == 2 ? (strstr(s->msl, "qlod2(") ? "qlod2 without an early exit" : NULL)
+                : !strstr(s->msl, "qlod2(") ? "no qlod2 sample"
+                : q && !strstr(s->msl, "subgroupQuadSwapDiagonal(") ? "qlod2 without quad swaps"
+                : !q && !strstr(s->msl, "subgroupShuffleXor(") ? "qlod2 without shuffles" : NULL;
+            if (why) {
+                printf("FAIL %s: %s\n", qc.name, why);
+                bad++;
+            } else {
+                snprintf(path, sizeof path, "%s/%02d_frag.frag", dir, n + 3 + q);
+                FILE *f = fopen(path, "w");
+                if (!f) { perror(path); return 2; }
+                fputs(s->msl, f);
+                fclose(f);
+            }
+            maxwell_free(s);
+        }
+    }
     fclose(names);
     printf("%d cases x 3 stages written to %s, %d translation failures\n", n, dir, bad);
     return bad != 0;

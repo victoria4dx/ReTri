@@ -8,8 +8,10 @@
 #include <psapi.h>  // (K32GetProcessMemoryInfo: in kernel32, no psapi.lib)
 #include <timeapi.h>
 #include <io.h>
+#include <signal.h>
 #include <wchar.h>
 
+#include "../crashreport.h"
 #include "../platform.h"
 
 void rt_crash_explain(char *out, size_t n, const char *log_path);  // runtime/crash_explain.c
@@ -555,6 +557,7 @@ bool plat_cli_write(const char *s, size_t n) {
     return true;
 }
 
+const char *plat_log_path(void) { return g_log_path; }
 bool plat_cli_tty(void) { return g_cli_console && (g_log_path[0] || g_cli_attached); }
 
 static void log_to_file_without_console(void) {
@@ -670,6 +673,7 @@ static void require_cpu(void) {
 
 // Fatal error (rt_fatal_trace): what happened in plain words (runtime/crash_explain.c) in a message box, when there is
 // no console; the technical lines stay in the log.
+static bool fatal_box_apart(const char *text);
 void plat_fatal_notice(void) {
     log_tee_drain(false);
     publish_log();
@@ -677,7 +681,14 @@ void plat_fatal_notice(void) {
     rt_crash_explain(text, sizeof text, g_log_path);
     if (!g_log_path[0]) return;
     fflush(stderr);
+    if (crashreport_active() && fatal_box_apart(text)) return;
     MessageBoxA(NULL, text, "ReTri", MB_ICONERROR | MB_OK);
+}
+
+// (--crash-notice: the box comes up after crashpad has ended the game, when the foreground has passed to a launcher,
+// Steam or Explorer - without these it may only flash in the taskbar)
+void plat_fatal_box(const char *text) {
+    MessageBoxA(NULL, text, "ReTri", MB_ICONERROR | MB_OK | MB_SETFOREGROUND | MB_TOPMOST);
 }
 
 bool plat_module_name(uint64_t pc, char *out, size_t n) {
@@ -793,6 +804,36 @@ static void append_arg(char *out, size_t cap, const char *a) {
     out[n] = 0;
 }
 
+// Crash reports on: the box in a process of its own, so crashpad's filter gets the crash now rather than once it's
+// closed (platform.h plat_fatal_box). Not plat_spawn: its job would end the box with this process, which crashpad's
+// handler ends once the dump is written.
+static bool fatal_box_apart(const char *text) {
+    static volatile LONG started;  // (two threads crashing at once: one box, and the buffers below not shared)
+    if (InterlockedExchange(&started, 1)) return true;
+    char exe[MAX_PATH];
+    if (!plat_exe_path(exe, sizeof exe)) return false;
+    static char cmd[8192];
+    static wchar_t wcmd[8192], wexe[MAX_PATH];
+    cmd[0] = 0;
+    append_arg(cmd, sizeof cmd, exe);
+    append_arg(cmd, sizeof cmd, "--crash-notice");
+    append_arg(cmd, sizeof cmd, text);
+    if (!MultiByteToWideChar(CP_UTF8, 0, cmd, -1, wcmd, 8192) ||
+        !MultiByteToWideChar(CP_UTF8, 0, exe, -1, wexe, MAX_PATH))
+        return false;
+    STARTUPINFOW si = {.cb = sizeof si};
+    PROCESS_INFORMATION pi;
+    // (out of a job the game may run in - a launcher's - when it allows that: one that ends with the game ends the box)
+    DWORD flags = CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB;
+    if (!CreateProcessW(wexe, wcmd, NULL, NULL, FALSE, flags, NULL, NULL, &si, &pi) &&
+        !CreateProcessW(wexe, wcmd, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi))
+        return false;
+    AllowSetForegroundWindow(pi.dwProcessId);  // (this process has the foreground still: the box may take it)
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return true;
+}
+
 // No exec() on Windows: start the new process with the same console / standard handles, wait for it, and exit with
 // its exit code. (Exiting at once ended the process a launcher, Steam or a test script started about a second in,
 // with code 0, while the game ran on in another process.)
@@ -870,8 +911,13 @@ void plat_print_backtrace(void) {
     }
 }
 
+// The filter that was there before ours: crashpad's, when crash reports are on (runtime/crashreport.h)
+static LPTOP_LEVEL_EXCEPTION_FILTER g_prev_filter;
+#define EOW_FATAL_EXCEPTION 0xE04C4153u  // (plat_fatal_handoff: a fatal error, described already)
+
 static LONG WINAPI unhandled_filter(EXCEPTION_POINTERS *ep) {
     EXCEPTION_RECORD *er = ep->ExceptionRecord;
+    if (er->ExceptionCode == EOW_FATAL_EXCEPTION) return g_prev_filter ? g_prev_filter(ep) : EXCEPTION_CONTINUE_SEARCH;
     uint64_t fa = er->NumberParameters >= 2 ? er->ExceptionInformation[1] : 0;
     char what[48];
     snprintf(what, sizeof what, "exception %08lx", er->ExceptionCode);
@@ -884,15 +930,43 @@ static LONG WINAPI unhandled_filter(EXCEPTION_POINTERS *ep) {
     if (VirtualQuery((void *)(uintptr_t)CTX_SP(ep->ContextRecord), &mi, sizeof mi) && mi.State == MEM_COMMIT)
         lr = *(uint64_t *)(uintptr_t)CTX_SP(ep->ContextRecord);
 #endif
-    rt_fault_report(what, fa, CTX_PC(ep->ContextRecord), lr);
+    if (!crashreport_active()) rt_fault_report(what, fa, CTX_PC(ep->ContextRecord), lr);
+    rt_fault_describe(what, fa, CTX_PC(ep->ContextRecord), lr);
+    if (g_prev_filter) return g_prev_filter(ep);  // (crashpad: the report, with the exception's own state)
+    signal(SIGABRT, SIG_DFL);
+    abort();
 }
 
+// A fatal error (rt_fatal_trace) with crash reports on: an exception crashpad's filter takes (it never sees abort())
+void plat_fatal_handoff(void) {
+    if (g_prev_filter && crashreport_active()) RaiseException(EOW_FATAL_EXCEPTION, EXCEPTION_NONCONTINUABLE, 0, NULL);
+}
+
+// abort() (std::terminate, a failed assert): the crash text in the log as for any crash, then the handler from before
+// ours - sentry's, when crash reports are on, which hands it to crashpad. (rt_fatal_trace's own abort() comes with
+// SIGABRT at its default: described already.)
+static void (*g_prev_abort)(int);
+static void abort_handler(int sig) {
+    if (!crashreport_active()) return;  // (turned off since: abort() carries on)
+    static volatile LONG depth;
+    if (InterlockedIncrement(&depth) > 1) return;  // (the report itself aborting)
+    rt_fault_describe("abort()", 0, 0, 0);
+    void (*prev)(int) = g_prev_abort;
+    if (prev && prev != SIG_DFL && prev != SIG_IGN) prev(sig);
+}
+
+// Again after crashpad starts mid-session (crash reports turned on: runtime/crashreport.cpp) - its filter and abort
+// handler went in on top of ours - so ours run first and hand on to them.
 void plat_crash_handler_install(void) {
     ULONG guarantee = 64 << 10;  // room for the report after a stack overflow
     SetThreadStackGuarantee(&guarantee);
-    if (g_report_crashes) return;
+    if (g_report_crashes && !crashreport_active()) return;
     g_report_crashes = true;
-    SetUnhandledExceptionFilter(unhandled_filter);
+    LPTOP_LEVEL_EXCEPTION_FILTER prev = SetUnhandledExceptionFilter(unhandled_filter);
+    if (prev != unhandled_filter) g_prev_filter = prev;
+    if (!crashreport_active()) return;  // (no reports: abort() as ever)
+    void (*prev_abort)(int) = signal(SIGABRT, abort_handler);
+    if (prev_abort != abort_handler && prev_abort != SIG_ERR) g_prev_abort = prev_abort;
 }
 
 // ---- POSIX shims (win_compat.h)

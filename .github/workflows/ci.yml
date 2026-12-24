@@ -94,6 +94,18 @@ jobs:
           cmake --install sdl-build
       - name: App builds
         run: make -j"$(nproc)" build/eowrecomp DEPS="$HOME/sdl3"
+      # opt-in crash reports (runtime/crashreport.cpp): the CRASH_REPORTS=1 build release / nightly CI makes when the
+      # SENTRY_DSN secret exists, here without a DSN (it never reports)
+      - name: Crash reports cache
+        uses: actions/cache@v4
+        with:
+          path: build/sentry
+          key: sentry-ubuntu-24.04-${{ hashFiles('tools/build_sentry.sh') }}
+      - name: App builds with crash reports (sentry-native)
+        run: |
+          sudo apt-get install -y --no-install-recommends libcurl4-openssl-dev  # (crashpad_handler)
+          make deps-sentry
+          make -j"$(nproc)" build/cr/eowrecomp B=build/cr CRASH_REPORTS=1 DEPS="$HOME/sdl3" && test -x build/cr/crashpad_handler
       - name: Game code generator (the command-line lasgen)
         run: make build/lasgen
       - name: Build cache and resume tests
@@ -119,14 +131,26 @@ jobs:
         run: |
           clang -O2 -pthread tools/test_soft_tracking.c -o build/test-soft-tracking
           build/test-soft-tracking
+      - name: AVX-512 loops against the plain ones (the plain ones alone when the runner has no AVX-512)
+        run: |
+          clang -O2 -Iruntime tools/test_avx512.c runtime/avx512.c runtime/nvn/tegra.c -o build/test-avx512
+          build/test-avx512
+          LARECOMP_AVX512=0 build/test-avx512
       - name: Settings regression tests
         run: python3 tools/test_settings.py
+      - name: AppImage app menu entry (runtime/desktop_entry.c)
+        run: |
+          clang -O1 -Wall -Wextra -Werror -I runtime tools/test_desktop_entry.c runtime/desktop_entry.c -o build/test-desktop-entry
+          rm -rf build/desktop-test && mkdir -p build/desktop-test
+          build/test-desktop-entry build/desktop-test
       - name: Game-files delete guard (links, outside the data folder)
         run: DEPS="$HOME/sdl3" python3 tools/test_delete_guard.py
       - name: Game-file links never change the player's files
         run: DEPS="$HOME/sdl3" python3 tools/test_game_file_links.py
       - name: Data folder move (cut off at every step)
         run: DEPS="$HOME/sdl3" python3 tools/test_data_move.py
+      - name: Saves files (export, import, backups, emulator folders, cut-off imports)
+        run: DEPS="$HOME/sdl3" python3 tools/test_saves.py
       - name: Controller light colours
         run: |
           clang -std=gnu11 -O1 tools/test_led.c -lm -o build/test-led
@@ -148,6 +172,10 @@ jobs:
           clang++ -std=c++17 -O1 -Iruntime tools/test_update.cpp -o build/test-update
           build/test-update
           tools/test_update_e2e.sh
+      - name: SPIR-V cache tidying (runtime/nvn/vulkan/spirv_cache.c, LASRecomp #1100)
+        run: |
+          clang -std=gnu11 -O1 -Wall tools/test_spirv_cache.c runtime/nvn/vulkan/spirv_cache.c -o build/test-spirv-cache
+          build/test-spirv-cache build/sc
       - name: Update paths of every shipped version
         env: { GH_TOKEN: '${{ github.token }}' }
         run: python3 tools/test_update_paths.py
@@ -266,12 +294,19 @@ jobs:
           build/test-soft-tracking
       - name: Settings regression tests
         run: python3 tools/test_settings.py
+      - name: AppImage app menu entry (runtime/desktop_entry.c)
+        run: |
+          clang -O1 -Wall -Wextra -Werror -I runtime tools/test_desktop_entry.c runtime/desktop_entry.c -o build/test-desktop-entry
+          rm -rf build/desktop-test && mkdir -p build/desktop-test
+          build/test-desktop-entry build/desktop-test
       - name: Game-files delete guard (links, outside the data folder)
         run: DEPS="$HOME/sdl3" python3 tools/test_delete_guard.py
       - name: Game-file links never change the player's files
         run: DEPS="$HOME/sdl3" python3 tools/test_game_file_links.py
       - name: Data folder move (cut off at every step)
         run: DEPS="$HOME/sdl3" python3 tools/test_data_move.py
+      - name: Saves files (export, import, backups, emulator folders, cut-off imports)
+        run: DEPS="$HOME/sdl3" python3 tools/test_saves.py
       - name: Crash dialog (which crashes are the graphics driver's)
         run: |
           clang -std=gnu11 -O1 tools/test_crash_explain.c -o build/test-crash-explain
@@ -281,6 +316,10 @@ jobs:
           clang++ -std=c++17 -O1 -Iruntime tools/test_update.cpp -o build/test-update
           build/test-update
           tools/test_update_e2e.sh
+      - name: SPIR-V cache tidying (runtime/nvn/vulkan/spirv_cache.c, LASRecomp #1100)
+        run: |
+          clang -std=gnu11 -O1 -Wall tools/test_spirv_cache.c runtime/nvn/vulkan/spirv_cache.c -o build/test-spirv-cache
+          build/test-spirv-cache build/sc
       - name: Controller rumble (HID bridge to SDL, fake gamepad)
         run: |
           clang -std=gnu11 -O2 -I"$HOME/sdl3/include" tools/test_rumble.c -L"$HOME/sdl3/lib" -Wl,-rpath,"$HOME/sdl3/lib" -lSDL3 -lm -o build/test-rumble
@@ -338,9 +377,20 @@ jobs:
           update: true
           install: make git python curl tar xz unzip
           pacboy: clang:p lld:p binutils:p python:p sdl3:p ffmpeg:p curl:p vulkan-devel:p shaderc:p spirv-tools:p pkgconf:p
-            vulkan-memory-allocator:p
+            vulkan-memory-allocator:p cmake:p ninja:p uasm:p
       - name: App builds
         run: make -j"$(nproc)" build/eowrecomp.exe
+      # opt-in crash reports (runtime/crashreport.cpp): the CRASH_REPORTS=1 build release / nightly CI makes when the
+      # SENTRY_DSN secret exists, here without a DSN (it never reports)
+      - name: Crash reports cache
+        uses: actions/cache@v4
+        with:
+          path: build/sentry
+          key: sentry-${{ runner.os }}-${{ hashFiles('tools/build_sentry.sh') }}
+      - name: App builds with crash reports (sentry-native)
+        run: |
+          make deps-sentry
+          make -j"$(nproc)" build/cr/eowrecomp.exe B=build/cr CRASH_REPORTS=1 && test -x build/cr/crashpad_handler.exe && test -f build/cr/crashpad_wer.dll && test -f build/cr/eowrecomp.pdb
       - name: Build cache and resume tests
         run: |
           python3 tools/test_build_cache.py
@@ -350,6 +400,11 @@ jobs:
         run: python3 tools/test_cli.py
       - name: Power-up music regression tests
         run: python3 tools/test_powerup_music.py
+      - name: AVX-512 loops against the plain ones (the plain ones alone when the runner has no AVX-512)
+        run: |
+          clang -O2 -Iruntime tools/test_avx512.c runtime/avx512.c runtime/nvn/tegra.c -o build/test-avx512.exe
+          build/test-avx512
+          LARECOMP_AVX512=0 build/test-avx512
       - name: Settings regression tests
         run: python3 tools/test_settings.py
       - name: Game-files delete guard (junctions, outside the data folder)
@@ -358,10 +413,16 @@ jobs:
         run: python3 tools/test_game_file_links.py
       - name: Data folder move (cut off at every step)
         run: python3 tools/test_data_move.py
+      - name: Saves files (export, import, backups, emulator folders, cut-off imports)
+        run: python3 tools/test_saves.py
       - name: Self-updater (manifest, signature, swap and rollback; Windows file rules)
         run: |
           clang++ -std=c++17 -O1 -Iruntime tools/test_update.cpp -o build/test-update.exe
           build/test-update.exe
+      - name: SPIR-V cache tidying (runtime/nvn/vulkan/spirv_cache.c, LASRecomp #1100)
+        run: |
+          clang -std=gnu11 -O1 -Wall tools/test_spirv_cache.c runtime/nvn/vulkan/spirv_cache.c -o build/test-spirv-cache.exe
+          build/test-spirv-cache.exe build/sc
       - name: Movie extractor lifecycle regression
         run: |
           clang -std=gnu11 -O1 tools/test_movie_extractor.c -lavformat -lavcodec -lavutil -lswscale -o build/test-movie-extractor.exe
@@ -474,10 +535,16 @@ jobs:
         run: python3 tools/test_game_file_links.py
       - name: Data folder move (cut off at every step)
         run: python3 tools/test_data_move.py
+      - name: Saves files (export, import, backups, emulator folders, cut-off imports)
+        run: python3 tools/test_saves.py
       - name: Self-updater (manifest, signature, swap and rollback; Windows file rules)
         run: |
           clang++ -std=c++17 -O1 -Iruntime tools/test_update.cpp -o build/test-update.exe
           build/test-update.exe
+      - name: SPIR-V cache tidying (runtime/nvn/vulkan/spirv_cache.c, LASRecomp #1100)
+        run: |
+          clang -std=gnu11 -O1 -Wall tools/test_spirv_cache.c runtime/nvn/vulkan/spirv_cache.c -o build/test-spirv-cache.exe
+          build/test-spirv-cache.exe build/sc
       - name: Movie extractor lifecycle regression
         run: |
           clang -pthread -std=gnu11 -O1 tools/test_movie_extractor.c -lavformat -lavcodec -lavutil -lswscale -o build/test-movie-extractor.exe
@@ -565,6 +632,18 @@ jobs:
         run: brew install sdl3 ffmpeg ninja
       - name: App builds
         run: make -j"$(sysctl -n hw.ncpu)" build/eowrecomp
+      # opt-in crash reports (runtime/crashreport.cpp): the CRASH_REPORTS=1 build release / nightly CI makes when the
+      # SENTRY_DSN secret exists, here without a DSN (it never reports)
+      - name: Crash reports cache
+        uses: actions/cache@v4
+        with:
+          path: build/sentry
+          key: sentry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/build_sentry.sh') }}
+      - name: App builds with crash reports (sentry-native)
+        run: |
+          command -v ninja >/dev/null || brew install ninja
+          make deps-sentry
+          make -j"$(sysctl -n hw.ncpu)" build/cr/eowrecomp B=build/cr CRASH_REPORTS=1 && test -x build/cr/crashpad_handler
       - name: SIMD rounding and host-state regression
         run: |
           clang -std=gnu11 -O1 -pthread tools/test_simd_rounding.c -o build/test-simd-rounding
@@ -585,11 +664,17 @@ jobs:
         run: python3 tools/test_game_file_links.py
       - name: Data folder move (cut off at every step)
         run: python3 tools/test_data_move.py
+      - name: Saves files (export, import, backups, emulator folders, cut-off imports)
+        run: python3 tools/test_saves.py
       - name: Self-updater (manifest, signature, swap and rollback)
         run: |
           clang++ -std=c++17 -O1 -Iruntime tools/test_update.cpp -o build/test-update
           build/test-update
           tools/test_update_e2e.sh
+      - name: SPIR-V cache tidying (runtime/nvn/vulkan/spirv_cache.c, LASRecomp #1100)
+        run: |
+          clang -std=gnu11 -O1 -Wall tools/test_spirv_cache.c runtime/nvn/vulkan/spirv_cache.c -o build/test-spirv-cache
+          build/test-spirv-cache build/sc
       - name: Controller rumble (HID bridge to SDL, fake gamepad)
         run: |
           clang -std=gnu11 -O2 -I"$(brew --prefix sdl3)/include" -L"$(brew --prefix sdl3)/lib" tools/test_rumble.c -lSDL3 -o build/test-rumble

@@ -118,6 +118,8 @@ None of these need game files unless they say so. CI runs most of them on every 
   resume.
 - `python3 tools/test_cli.py`: the command line for launchers (needs `build/eowrecomp`).
 - `python3 tools/test_data_move.py`: moving the data folder.
+- `python3 tools/test_saves.py`: saves files (`runtime/saves.c`): export, import with backups, damaged saves,
+  unsafe names, emulator save folders and imports cut off at every step, without game data.
 - `python3 tools/test_game_file_links.py`: setup and Delete game files never change the player's files through the
   data folder's links. `tools/test_game_files_read_only.sh <game files>` runs setup, play and delete under a guard
   that reports any write to those files (macOS, Linux; needs game files).
@@ -129,6 +131,8 @@ None of these need game files unless they say so. CI runs most of them on every 
   `tools/test_update_e2e.sh` (download, check, swap and restart against a local web server),
   `tools/test_update_tags.cpp` (tags, labels, the update dialog's changelog) and `python3 tools/test_update_paths.py`
   (what each shipped build offers).
+- The AVX-512 loops against the plain ones: `clang -O2 -Iruntime tools/test_avx512.c runtime/avx512.c
+  runtime/nvn/tegra.c -o build/test-avx512 && build/test-avx512` (on a CPU without AVX-512 only the plain ones run).
 - Linux soft page write tracking: `clang -O2 -pthread tools/test_soft_tracking.c -o build/test-soft-tracking &&
   build/test-soft-tracking` (needs 4K pages: Linux, or macOS with `-arch x86_64`).
 - Windows: `python tools/test_windows_processes.py` (helper processes and crash exit codes).

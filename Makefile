@@ -91,6 +91,11 @@ GEN_SRC  := $(strip $(wildcard $(GEN)/main/*.c) $(wildcard $(GEN)/sdk/*.c))
 LASGEN_SRC := $(filter-out runtime/gen/cli.cpp,$(wildcard runtime/gen/*.cpp))
 LASGEN   := build/lasgen$(if $(filter windows,$(PLATFORM)),.exe)
 GEN_OBJ  := $(patsubst %.c,$(B)/obj/%.o,$(patsubst $(GEN)/%,%,$(GEN_SRC))) $(B)/obj/tools/gamelib_entry.o
+# The same objects, slowest to compile first (the generator's compile_order.txt): make -j starts them in this order,
+# so the few files that take minutes don't end the build alone. The library links GEN_OBJ, in its own order.
+GEN_FIRST := $(filter $(GEN_OBJ),$(patsubst %,$(B)/obj/%.o,$(shell cat $(GEN)/main/compile_order.txt \
+               $(GEN)/sdk/compile_order.txt 2>/dev/null | sort -s -k1,1nr | cut -d' ' -f2)))
+GEN_OBJ_BUILD := $(GEN_FIRST) $(filter-out $(GEN_FIRST),$(GEN_OBJ))
 RT_SRC   := $(wildcard runtime/*.c runtime/*.cpp) $(wildcard runtime/hle/*.c) $(wildcard runtime/services/*.c) \
             $(wildcard runtime/nvn/*.c) $(wildcard runtime/nvn/maxwell/*.c) runtime/platform/$(PLATFORM).c \
             $(LASGEN_SRC)
@@ -101,16 +106,16 @@ UI_SRC   := $(wildcard runtime/ui/*.mm) $(wildcard runtime/ui/mobile/*.mm)  # (m
 UI_OBJ   := $(patsubst runtime/%.mm,$(B)/rt/%.o,$(UI_SRC))
 IMGUI_OBJ := $(B)/imgui/imgui.o $(B)/imgui/imgui_draw.o $(B)/imgui/imgui_tables.o $(B)/imgui/imgui_widgets.o \
              $(B)/imgui/imgui_impl_sdl3.o
-# The iOS export (the start screen's "Recomp for iOS": runtime/iosexport.c, runtime/ui/ios_export_ui.mm, --build-ios)
-# is in the desktop apps unless IOSEXPORT=0: it reads the kit and writes the .ipa with miniz (MIT; build/miniz,
-# fetched by tools/fetch_miniz.sh - the one fetch a plain `make` does), through runtime/zipfile.c. Not in the iOS app.
+# Zip archives with miniz (MIT; build/miniz, fetched by tools/fetch_miniz.sh - the one fetch a plain `make` does),
+# through runtime/zipfile.c: save bundles (runtime/saves.c) on every platform. The iOS export (the start screen's
+# "Recomp for iOS": runtime/iosexport.c, runtime/ui/ios_export_ui.mm, --build-ios) reads the kit and writes the .ipa
+# with it too; it is in the desktop apps unless IOSEXPORT=0. Not in the iOS app.
 IOSEXPORT ?= $(if $(filter ios,$(PLATFORM)),0,1)
 MINIZ    := build/miniz
 EXPORTFLAG := -DLARECOMP_IOSEXPORT=$(IOSEXPORT)
-ifeq ($(IOSEXPORT),1)
 MINIZ_OBJ := $(B)/third_party/miniz.o
-else
-RT_SRC   := $(filter-out runtime/zipfile.c runtime/iosexport.c,$(RT_SRC))
+ifneq ($(IOSEXPORT),1)
+RT_SRC   := $(filter-out runtime/iosexport.c,$(RT_SRC))
 UI_SRC   := $(filter-out runtime/ui/ios_export_ui.mm,$(UI_SRC))
 UI_OBJ   := $(patsubst runtime/%.mm,$(B)/rt/%.o,$(UI_SRC))
 endif
@@ -214,6 +219,40 @@ OSFLAGS  += -DLARECOMP_DYN_BASE
 DYNFLAG  := -DLARECOMP_DYN_BASE
 endif
 
+# Opt-in crash reports (runtime/crashreport.cpp): CRASH_REPORTS=1 links sentry-native from SENTRY (`make deps-sentry`,
+# tools/build_sentry.sh) and puts its crashpad_handler next to the program. SENTRY_DSN: where reports go (CI: the
+# repository secret; tests can give one at run time instead, LARECOMP_SENTRY_DSN). SENTRY_ENV: the reports'
+# environment (release, nightly). macOS, Windows x64 and Linux x86-64 only; elsewhere, or without CRASH_REPORTS=1,
+# crash reports are compiled out.
+SENTRY     ?= $(CURDIR)/build/sentry
+SENTRY_DSN ?=
+SENTRY_ENV ?= development
+CR_OK := $(if $(filter macos,$(PLATFORM)),1,$(if $(filter linux,$(PLATFORM)),$(if $(filter x86_64,$(ARCH)),1),$(if $(filter windows,$(PLATFORM)),$(if $(filter-out aarch64,$(WINARCH)),1))))
+ifeq ($(CRASH_REPORTS)$(CR_OK),11)
+GIT_BRANCH ?= $(or $(GITHUB_REF_NAME),$(shell git rev-parse --abbrev-ref HEAD 2>/dev/null),unknown)
+CR_FLAGS := -DLARECOMP_SENTRY=1 -DSENTRY_BUILD_STATIC=1 -I$(SENTRY)/include -DLARECOMP_SENTRY_DSN='"$(SENTRY_DSN)"' \
+            -DLARECOMP_SENTRY_ENV='"$(SENTRY_ENV)"' -DLARECOMP_GIT_BRANCH='"$(GIT_BRANCH)"'
+CR_HANDLER := $(dir $(EXE))crashpad_handler$(if $(filter windows,$(PLATFORM)),.exe)
+# Windows: crashpad's WER module beside it too - fast-fail crashes (stack overruns, __fastfail) skip the unhandled-
+# exception filter and reach crashpad only through Windows Error Reporting
+CR_WER := $(if $(filter windows,$(PLATFORM)),$(dir $(EXE))crashpad_wer.dll)
+LDFLAGS += -L$(SENTRY)/lib -lsentry -lcrashpad_client -lcrashpad_mpack -lcrashpad_util -lmini_chromium
+ifeq ($(PLATFORM),macos)
+LDFLAGS += -lcurl -lbsm -framework IOKit -framework Security -framework ApplicationServices
+else ifeq ($(PLATFORM),linux)
+LDFLAGS += -lunwind  # (sentry-native's own copy, built with it: its stack walking)
+else ifeq ($(PLATFORM),windows)
+LDFLAGS += -lwinhttp -ldbghelp -lversion -lshlwapi -lsynchronization  # (crashpad: WaitOnAddress)
+endif
+endif
+# (the flags as a file: crashreport.o is compiled again when they change)
+CR_STAMP := $(B)/crashreport.flags
+$(shell mkdir -p $(B) && echo '$(CR_FLAGS)' | cmp -s - $(CR_STAMP) || echo '$(CR_FLAGS)' > $(CR_STAMP))
+$(B)/rt/crashreport.o: CXXFLAGS += $(CR_FLAGS)
+$(B)/rt/crashreport.o: $(CR_STAMP)
+deps-sentry:
+	MACOS_MIN=$(APP_MIN) tools/build_sentry.sh
+
 # GAMELIB_ID: what the game code library is built from (the generator, the headers it is compiled against, the
 # flags). A library with another id is rebuilt by the start screen, never loaded.
 GAMELIB_SRCS := runtime/game_addresses/versions.h runtime/game_addresses/games.h $(wildcard runtime/game_addresses/patches_v*.h) \
@@ -244,6 +283,18 @@ PATHMAP  := -ffile-prefix-map=$(CURDIR)=. $(if $(filter windows,$(PLATFORM)),-ff
 RTFLAGS  := -O2 -g -fno-strict-aliasing -Wall -Wno-unused-function -Iruntime -Iruntime/nvn $(EXPORTFLAG) $(DEPINC) $(OSFLAGS) $(PATHMAP)
 CXXFLAGS := -O2 -g -std=c++17 -I$(IMGUI) -I$(IMGUI)/backends -Iruntime -Iruntime/nvn $(EXPORTFLAG) $(DEPINC) $(PATHMAP) $(DYNFLAG)
 
+# Windows with crash reports: CodeView debug info in a .pdb beside the exe, which CI uploads to Sentry
+# (tools/sentry_symbols.sh) so reports name functions; the release package doesn't ship it
+ifneq ($(CR_HANDLER),)
+ifeq ($(PLATFORM),windows)
+RTFLAGS  += -gcodeview
+CXXFLAGS += -gcodeview
+LDFLAGS  += -Wl,--pdb=$(B)/eowrecomp.pdb
+endif
+endif
+
+# (named: crash reports' rules above come before it)
+.DEFAULT_GOAL := all
 all: $(EXE) $(if $(GEN_SRC),$(GAMELIB))
 
 $(B)/obj/%.o: $(GEN)/%.c runtime/cpu.h runtime/simd.h runtime/simd_fp.h
@@ -316,20 +367,30 @@ $(B)/rt/%.o: runtime/%.m $(RT_HDRS)
 # linked to a temp file, then renamed over: a copy of the game still running keeps its (old) file - relinking in
 # place gets running copies killed by macOS (code signature of the changed pages). The temp file keeps the real name
 # (in a folder of its own): on Windows the import library records the name the game code library loads it by.
-$(EXE): $(RT_OBJ) $(BACKEND_OBJ) $(UI_OBJ) $(IMGUI_OBJ) $(MINIZ_OBJ)
+$(EXE): $(RT_OBJ) $(BACKEND_OBJ) $(UI_OBJ) $(IMGUI_OBJ) $(MINIZ_OBJ) | $(CR_HANDLER) $(CR_WER)
 	@mkdir -p $(dir $@)link
 	$(CXX) -o $(dir $@)link/$(notdir $@) $^ $(LDFLAGS)
 	mv -f $(dir $@)link/$(notdir $@) $@
 
+ifneq ($(CR_HANDLER),)
+$(CR_HANDLER): $(SENTRY)/bin/$(notdir $(CR_HANDLER))
+	@mkdir -p $(dir $@)
+	cp -f $< $@
+ifneq ($(CR_WER),)
+$(CR_WER): $(CR_HANDLER)
+	cp -f $$(ls $(SENTRY)/bin/crashpad_wer.dll $(SENTRY)/lib/crashpad_wer.dll 2>/dev/null | head -1) $@
+endif
+endif
+
 # its id file (<library>.id) says what it was built from without loading it (runtime/gamelib.c)
 # (Windows: EoW's ~1430 objects go past the 32 KB command line - "Argument list too long" - so they go in a response
-# file. $(file) needs make 4; macOS's is 3.81, where the command line is long enough.)
-$(GAMELIB): $(GEN_OBJ) | $(EXE)
+# file. $(file) needs make 4; macOS's is 3.81, where the command line is long enough.) The link keeps GEN_OBJ's order.
+$(GAMELIB): $(GEN_OBJ_BUILD) | $(EXE)
 ifeq ($(PLATFORM),windows)
-	$(file >$@.rsp,$^)
+	$(file >$@.rsp,$(GEN_OBJ))
 	$(CC) $(GAMELIB_LDFLAGS) -o $@.tmp @$@.rsp
 else
-	$(CC) $(GAMELIB_LDFLAGS) -o $@.tmp $^
+	$(CC) $(GAMELIB_LDFLAGS) -o $@.tmp $(GEN_OBJ)
 endif
 	mv -f $@.tmp $@
 	echo $(GAMELIB_FULL_ID) > $@.id
@@ -370,7 +431,7 @@ gen: $(LASGEN)
 	$(LASGEN) sdk "$(EXTRACTED)/exefs/sdk" $(GEN_SDK_BASE) $(GEN)/sdk --hle runtime/hle/hle_symbols.txt $(GENSIMD) $(GENGAME)
 	$(LASGEN) main "$(EXTRACTED)/exefs/main" 0x7000000000 $(GEN)/main $(GENSIMD) $(GENGAME)
 
-gen-objs: $(GEN_OBJ)
+gen-objs: $(GEN_OBJ_BUILD)
 
 # Runtime objects only (no generated code, no link): quick compile check
 runtime-objs: $(RT_OBJ) $(BACKEND_OBJ) $(UI_OBJ)
@@ -444,6 +505,7 @@ dist:
 	! nm $(WIN_B)/eowrecomp.exe | grep ' f_70' >/dev/null  # (no game code inside)
 	rm -rf build/dist && mkdir -p "$(DIST)/gamelib-src"
 	cp $(WIN_B)/eowrecomp.exe $(WIN_B)/eowrecomp.dll.a "$(DIST)/"
+	if [ -f $(WIN_B)/crashpad_handler.exe ]; then cp $(WIN_B)/crashpad_handler.exe $(WIN_B)/crashpad_wer.dll "$(DIST)/"; fi  # (crash reports: CRASH_REPORTS=1)
 	tools/zig_slim.sh $(strip $(filter-out -Iruntime,$(GENFLAGS)))  # (zig with its runtime built ahead of time)
 	cp -R build/zig-slim "$(DIST)/zig"
 	cp runtime/cpu.h runtime/simd.h runtime/simd_fp.h runtime/gamelib.h tools/gamelib_entry.c "$(DIST)/gamelib-src/"
@@ -457,8 +519,10 @@ dist:
 	cp third_party/fonts/DejaVu/DejaVuSans.ttf third_party/fonts/DejaVu/DejaVuSans-Bold.ttf "$(DIST)/"  # (last-resort fonts, free license)
 	cp third_party/fonts/DejaVu/LICENSE "$(DIST)/DejaVu-LICENSE.txt"
 	cp README.md LICENSE "$(DIST)/"  # (licenses and source links of the bundled components: README "License")
+	if [ -f $(WIN_B)/crashpad_handler.exe ]; then cp licenses/sentry-native.txt "$(DIST)/sentry-native-LICENSE.txt"; fi
+	cp licenses/miniz.txt "$(DIST)/miniz-LICENSE.txt"  # (built in: saves files, the iOS export)
 	cp tools/recomplauncher.json "$(DIST)/"  # (launchers read it next to the program: docs/debug-hooks.md "Command line")
-	PATH="$(CURDIR)/build/deps-win/bin:$$PATH" ldd $(WIN_B)/eowrecomp.exe | awk '(/ucrt64/ || /clangarm64/ || /deps-win/) && !/vulkan-1/ {print $$3}' | sort -u | \
+	PATH="$(CURDIR)/build/deps-win/bin:$$PATH" ldd $(WIN_B)/eowrecomp.exe $$(ls $(WIN_B)/crashpad_handler.exe $(WIN_B)/crashpad_wer.dll 2>/dev/null) | awk '(/ucrt64/ || /clangarm64/ || /deps-win/) && !/vulkan-1/ {print $$3}' | sort -u | \
 	    xargs -I{} cp -u {} "$(DIST)/"
 	! ls "$(DIST)" | grep -iE 'x264|x265|xvid|postproc'  # (no GPL codec libraries in the release)
 	# (no path of this machine inside: build/deps-win, debug info, zig's runtime. Not on CI: its paths name no one)
@@ -495,7 +559,7 @@ tarball:
 smoketest:
 	tools/linux/smoketest.sh
 
-.PHONY: dmg all gen lasgen gen-objs runtime-objs deps deps-windows app dist appimage appimages tarball smoketest
+.PHONY: deps-sentry dmg all gen lasgen gen-objs runtime-objs deps deps-windows app dist appimage appimages tarball smoketest
 
 build/test_shaders: tools/test_shaders.m runtime/nvn/maxwell/translate.c runtime/nvn/maxwell/shader.h
 	clang -O1 -fobjc-arc -framework Metal -framework Foundation -o $@ tools/test_shaders.m runtime/nvn/maxwell/translate.c

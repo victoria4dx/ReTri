@@ -1,5 +1,6 @@
 #!/bin/bash
-# miniz (MIT: deflate and zip archives) for runtime/zipfile.c - the iOS kit the desktop reads and the .ipa it writes.
+# miniz (MIT: deflate and zip archives) for runtime/zipfile.c - saves files (runtime/saves.c) on every platform, and
+# the iOS kit the desktop reads and the .ipa it writes.
 # Fetches the pinned release into build/miniz/ (miniz.c, miniz.h, LICENSE) and checks its hash. The Makefile runs
 # this when build/miniz/.fetched is missing. The build needs network once, as for zig (tools/fetch_zig.sh).
 set -euo pipefail

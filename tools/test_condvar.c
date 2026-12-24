@@ -3,9 +3,32 @@
 #include "../runtime/hle.h"
 #undef RT_ON_RESET
 #define RT_ON_RESET(fn) static void fn(void)
+#undef LOG
+#define LOG(...) test_log(__VA_ARGS__)
+static void test_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 #include "../runtime/kernel.c"
 #undef NDEBUG
 #include <assert.h>
+#include <stdarg.h>
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <sys/mman.h>
+#endif
+
+// (the log, kept for the hang dump's test)
+static char g_out[8192];
+static size_t g_out_n;
+static void test_log(const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    char line[512];
+    vsnprintf(line, sizeof line, fmt, ap);
+    va_end(ap);
+    fputs(line, stdout);
+    size_t n = strlen(line);
+    if (g_out_n + n < sizeof g_out) memcpy(g_out + g_out_n, line, n + 1), g_out_n += n;
+}
 
 // Unused platform/IPC entry points from the included kernel translation unit.
 // Abort if a test accidentally leaves the synchronization code under test.
@@ -66,6 +89,49 @@ static void *arbiter_adder(void *unused) {
     return NULL;
 }
 
+// LARECOMP_HANG_CV_BYTES: the dump of a condvar wait with this mutex and key prints `words` words, and doesn't fault.
+static void dump_case(uint64_t mutex, uint64_t key, int words) {
+    waiter.wait_mutex = mutex;
+    waiter.wait_addr = key;
+    g_out_n = 0;
+    kernel_dump_threads("[test]");
+    int n = 0;
+    for (char *l = g_out; (l = strstr(l, "   around")); ) {
+        char *e = strchr(l, '\n');
+        assert(e);
+        for (; l < e; l++) n += *l == '=';
+    }
+    assert(n == words);
+}
+
+static void test_hang_dump(void) {
+    // The start of the guest window only: what is below it isn't mapped, and neither is its end.
+    const uint64_t lo = GUEST_LO, size = 0x10000;
+#ifdef _WIN32
+    void *p = VirtualAlloc((void *)(uintptr_t)lo, size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+#else
+    void *p = mmap((void *)(uintptr_t)lo, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+#endif
+    if (p != (void *)(uintptr_t)lo) { puts("SKIP: hang dump (no room at the guest window's address)"); return; }
+#ifdef _WIN32
+    _putenv_s("LARECOMP_HANG_CV_BYTES", "1");
+#else
+    setenv("LARECOMP_HANG_CV_BYTES", "1", 1);
+#endif
+    waiter.started = true;
+    waiter.wait_kind = WAIT_CONDVAR;
+    g_threads = &waiter;
+    dump_case(lo + 0x1000, lo + 0x1010, 12);   // one object: one run
+    dump_case(lo + 0x1000, lo + 0x8000, 20);   // far apart: each on its own
+    dump_case(lo + 0x8000, lo + 0x1000, 20);   // (key first)
+    dump_case(lo, lo + 8, 7);                  // nothing below the window
+    dump_case(lo + 0x1000, GUEST_HI + 0x40, 10);  // a key outside the window
+    dump_case(lo + 0x1000, 0, 10);
+    dump_case(lo + 0x1000, ~0ull, 10);
+    g_threads = NULL;
+    waiter.wait_kind = WAIT_NONE;
+}
+
 int main(void) {
     waiter.handle = 0x130;
     waiter.prio = 46;
@@ -119,8 +185,9 @@ int main(void) {
         pthread_join(adder, NULL);
         assert(arbiter_word == (uint32_t)(2 * arbiter_adds + kernel_delta));
     }
+    test_hang_dump();
     pthread_cond_destroy(&waiter.cond);
     puts("PASS: timeout returns unlocked; repeated SDK reacquire; signal returns owned; contended ownership transfer; "
-         "cancel kept for WaitSynchronization; atomic address arbiter updates");
+         "cancel kept for WaitSynchronization; atomic address arbiter updates; bounded hang dump");
     return 0;
 }

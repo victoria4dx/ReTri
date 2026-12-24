@@ -934,6 +934,16 @@ void kernel_stop_threads(void (*idle)(void)) {
     LOG("[reboot] %d guest threads stopped in %llums\n", n, (unsigned long long)((plat_now_ns() - t0) / 1000000));
 }
 
+// (diagnostics) the words of [lo, hi), only those inside the guest window: all of it is readable (plat_reserve_guest;
+// Windows commits a page on its first access), the host's memory around it may not be.
+static void dump_guest_words(const char *prefix, const char *what, uint64_t lo, uint64_t hi) {
+    LOG("%s   %s:", prefix, what);
+    for (uint64_t a = lo; a < hi; a += 8)
+        if (a >= GUEST_LO && a < GUEST_HI)
+            LOG(" %llx=%llx", (unsigned long long)(a & 0xfff), (unsigned long long)*(volatile uint64_t *)(uintptr_t)a);
+    LOG("\n");
+}
+
 // (diagnostics) every guest thread and what it waits on, with the guest frame chain (x29 / x30 pairs on the guest
 // stack: the game function that waits). Doesn't wait for g_klock: a hang may hold it (then says so).
 void kernel_dump_threads(const char *prefix) {
@@ -959,10 +969,13 @@ void kernel_dump_threads(const char *prefix) {
             LOG("%s   mutex word %x%s\n", prefix, *(volatile uint32_t *)(uintptr_t)m,
                 t->wait_kind == WAIT_CONDVAR ? "" : " (waiting to be handed it)");
             if (t->wait_kind == WAIT_CONDVAR && getenv("LARECOMP_HANG_CV_BYTES")) {  // (the words around a condvar wait:
-                LOG("%s   around:", prefix);  // its owner's state, e.g. a future's ready flag)
-                for (uint64_t a = (t->wait_mutex & ~7ull) - 0x20; a < (t->wait_addr & ~7ull) + 0x30; a += 8)
-                    LOG(" %llx=%llx", (unsigned long long)(a & 0xfff), (unsigned long long)*(volatile uint64_t *)(uintptr_t)a);
-                LOG("\n");
+                uint64_t m8 = t->wait_mutex & ~7ull, k8 = t->wait_addr & ~7ull;  // its owner's state, e.g. a future's ready flag)
+                if (k8 >= m8 && k8 - m8 <= 0x200) {
+                    dump_guest_words(prefix, "around", m8 - 0x20, k8 + 0x30);
+                } else {  // (not in one object: each on its own, not everything between them)
+                    dump_guest_words(prefix, "around mutex", m8 - 0x20, m8 + 0x30);
+                    dump_guest_words(prefix, "around key", k8 - 0x20, k8 + 0x30);
+                }
             }
         }
         for (int i = 0; t->in_sync_wait && i < t->sync_count && i < 8; i++) {

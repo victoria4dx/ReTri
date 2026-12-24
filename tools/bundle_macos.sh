@@ -34,6 +34,14 @@ C="$APP/Contents"
 mkdir -p "$C/MacOS" "$C/Frameworks" "$C/Resources"
 cp "$EXE" "$C/MacOS/eowrecomp"
 strip -S "$C/MacOS/eowrecomp"  # (debug-map entries only: the symbols crash reports name functions by stay)
+# opt-in crash reports (CRASH_REPORTS=1 builds: runtime/crashreport.cpp): crashpad's handler next to the executable,
+# signed below with the rest, and its licences
+if nm "$EXE" | grep ' _sentry_init$' >/dev/null; then
+    [ -x "$(dirname "$EXE")/crashpad_handler" ] || { echo "$EXE has crash reports but no crashpad_handler beside it"; exit 1; }
+    cp "$(dirname "$EXE")/crashpad_handler" "$C/MacOS/crashpad_handler"
+    strip -S "$C/MacOS/crashpad_handler"
+    cp licenses/sentry-native.txt "$C/Resources/sentry-native-LICENSE.txt"
+fi
 # Sparkle: the framework as released (its own ad-hoc signatures kept: ditto), the feed of this build's channel, and
 # the update key's public half (runtime/update.cpp UPDATE_PUBLIC_KEY, hex there, base64 here). Until the key exists
 # (all zeros) the app gets no feed and Sparkle stays off.
@@ -46,7 +54,7 @@ SPARKLE_KEYS=
 if [ "$UPDATE_KEY" != "$(printf '%064d' 0)" ]; then
     case $TAG in
         nightly-*) FEED=https://github.com/peiikai/ReTri/releases/download/nightly/appcast-macOS.xml ;;
-        *) FEED=https://github.com/peiikai/ReTri/releases/latest/download/appcast-macOS.xml ;;
+        *) FEED=https://github.com/peiikai/ReTri/releases/latest/download/appcast-macOS.xml ;;  # (GitHub's "latest" release: keep it the newest version, release.yml)
     esac
     ED_KEY=$(printf '%s' "$UPDATE_KEY" | xxd -r -p | base64)
     # (SUEnableAutomaticChecks false: Sparkle's own schedule off and no permission prompt; the app checks once at launch)
@@ -66,6 +74,7 @@ cp third_party/fonts/HyliaSerif/HyliaSerifBeta-Regular.otf "$C/Resources/"  # (s
 cp third_party/fonts/HyliaSerif/README.md "$C/Resources/HyliaSerif-README.md"
 cp third_party/fonts/DejaVu/DejaVuSans.ttf third_party/fonts/DejaVu/DejaVuSans-Bold.ttf "$C/Resources/"  # (last-resort fonts)
 cp third_party/fonts/DejaVu/LICENSE "$C/Resources/DejaVu-LICENSE.txt"
+cp licenses/miniz.txt "$C/Resources/miniz-LICENSE.txt"  # (built in: saves files, the iOS export)
 
 # ---- dylibs: copy every non-system dependency, recursively; point all references at @rpath/<name>
 is_system() { case "$1" in /usr/lib/*|/System/*) return 0;; esac; return 1; }

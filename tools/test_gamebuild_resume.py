@@ -49,6 +49,9 @@ extern "C" void plat_sleep_until_ns(uint64_t t) { auto now=plat_now_ns(); if(t>n
 extern "C" intptr_t plat_spawn(const char *const *a,const char *l,bool append) { return start_cb(a,l,append); }
 extern "C" int plat_proc_wait(intptr_t p,bool block) { return wait_cb(p,block); }
 extern "C" void plat_proc_kill(intptr_t p) { kill_cb(p); }
+static uint64_t ram;  // (bytes; 0 unknown: runtime/gamebuild.c caps the biggest files the most)
+extern "C" void test_set_ram(uint64_t b) { ram = b; }
+extern "C" void plat_system_info(PlatSysInfo *si) { *si = PlatSysInfo{}; si->ram = ram; }
 #include "gen/lasgen.h"
 #include <cstring>
 // The game code generator (runtime/gen/, in-process): a fixture writing three tiny files and a table per module
@@ -70,6 +73,11 @@ extern "C" bool lasgen_run(const LasgenOptions *o, char *why, size_t n) {
         if (!fp) { snprintf(why, n, "%s: cannot write", o->name); return false; }
         if (i < 3) fprintf(fp, "int %s_%03d(void) { return %d; }\n", o->name, i, i);
         else fprintf(fp, "int %s_table(void) { return 3; }\n", o->name);
+        if (i < 3 && !strcmp(o->name, "main")) {  // (three of the biggest files: gamebuild.c's HEAVY_UNIT `case`s)
+            fputs("/*", fp);
+            for (int k = 0; k < 6000; k++) fputs(" case ", fp);
+            fputs("*/\n", fp);
+        }
         fclose(fp);
         if (i == 3) break;
         snprintf(line, sizeof line, "%s: progress %d/3 files %d", o->name, i + 1, i + 1);
@@ -127,6 +135,13 @@ with tempfile.TemporaryDirectory() as temporary:
         _fields_=[('progress',PROGRESS),('jobs',ct.c_int),('cancelled',CANCEL),
                   ('target',ct.c_int),('ios_kit',ct.c_void_p)]  # (GAMEBUILD_HOST, no kit)
     processes={}; launched=[]; next_id=0; fail_compile=False; fail_link=False
+    heavy={}; most_heavy=0  # (compiles of the biggest files, main_00x, running: the most at once)
+    small={}; most_beside=0  # (the other compiles; the most big ones while one runs)
+    # The finishes the scheduler sees, when gated: one a pass of its loop (progress() ends each), the small files first,
+    # the big ones once every small one has started and finished. Then what may run together does, however long the
+    # compiles take: by their real finishes the order was the runner's (six small ones finishing in one 50 ms pass on a
+    # Mac, one by one on windows-arm64, (10, 0) starting the third big one beside two of them or none).
+    gate=False; finished_this_pass=False; smalls_started=0; peak=0  # (peak: tenths of a GB counted, two big ones or more)
     @SPAWN
     def spawn(args, log, append):
         global next_id, fail_compile, fail_link
@@ -138,27 +153,41 @@ with tempfile.TemporaryDirectory() as temporary:
         elif (fail_compile and '-c' in command) or (fail_link and '-c' not in command):
             fail_compile=fail_link=False
             command=[sys.executable,'-c','import sys;print("synthetic failure");sys.exit(7)']
+        big=any(a.endswith(('main_000.c','main_001.c','main_002.c')) for a in command)
         stream=open(log.decode(),'ab' if append else 'wb')
         try:
             p=subprocess.Popen(command,stdout=stream,stderr=subprocess.STDOUT,
                 creationflags=subprocess.CREATE_NO_WINDOW if os.name=='nt' else 0,
                 start_new_session=os.name!='nt')
         finally: stream.close()
-        next_id+=1; processes[next_id]=p; return next_id
+        next_id+=1; processes[next_id]=p
+        global most_heavy,most_beside,smalls_started,peak
+        if big: heavy[next_id]=True; most_heavy=max(most_heavy,len(heavy))
+        elif '-c' in command: small[next_id]=True; smalls_started+=1
+        if small: most_beside=max(most_beside,len(heavy))
+        if len(heavy)>=2: peak=max(peak,len(heavy)*30+len(small)*5)  # (gamebuild.c's HEAVY_TENTHS, SMALL_TENTHS)
+        return next_id
     @WAIT
     def wait(pid,block):
+        global finished_this_pass
+        if gate and not block and (pid in heavy or pid in small) and (finished_this_pass or
+                pid in heavy and (small or smalls_started<6)):  # (6: the entry, main_table, sdk_000-002, sdk_table)
+            return -1
         p=processes[pid]; result=p.wait() if block else p.poll()
         if result is None:return -1
-        del processes[pid];return result
+        if pid in heavy or pid in small: finished_this_pass=True
+        del processes[pid];heavy.pop(pid,None);small.pop(pid,None);return result
     @KILL
     def kill(pid):
-        p=processes.pop(pid)
+        p=processes.pop(pid);heavy.pop(pid,None);small.pop(pid,None)
         if p.poll() is None:
             if os.name=='nt': subprocess.run(['taskkill','/PID',str(p.pid),'/T','/F'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
             else: os.killpg(p.pid,signal.SIGKILL)
         p.wait()
     @PROGRESS
-    def progress(fraction,step): pass
+    def progress(fraction,step):
+        global finished_this_pass
+        finished_this_pass=False
     cancel_enabled=True
     work=game/'.gamebuild'
     @CANCEL
@@ -215,7 +244,26 @@ with tempfile.TemporaryDirectory() as temporary:
         (resources/'runtime/cpu.h').write_text('/* changed header */\n')
         assert run(),why.value
         assert len(generators())==2 and len(compiles())==9
-        print('Build scheduler: cancellation/resume, cleanup, repair, failed-build preservation, compiler relocation and invalidation passed')
+        # the biggest files one at a time where RAM is short or unknown (all three would start together slowest first)
+        options.jobs=4;most_heavy=smalls_started=0;gate=True
+        (resources/'runtime/cpu.h').write_text('/* changed header again */\n')
+        assert run(),why.value
+        assert len(compiles())==9 and most_heavy==1,most_heavy
+        library.test_set_ram.argtypes=[ct.c_uint64]
+        # (RAM GB - 3 counting 3 GB for each big file and 0.5 GB for each other job: peak, at most the budget)
+        for jobs,gb,most,beside,budget in ((4,7,1,1,40),  # known and short: one
+                                           (4,9,2,1,60),   # one beside the other files, two once only they are left
+                                           (4,10,2,2,70),  # two beside the other files
+                                           (10,0,3,3,100),  # RAM unknown: as if jobs GB, launcher.mm's (three beside two)
+                                           (10,64,3,3,None)):  # RAM to spare: no limit
+            options.jobs=jobs;most_heavy=most_beside=smalls_started=peak=0;library.test_set_ram(gb<<30)
+            (resources/'runtime/cpu.h').write_text('/* changed header, %d jobs, %d GB */\n'%(jobs,gb))
+            assert run(),why.value
+            assert len(compiles())==9 and smalls_started==6,(jobs,gb,len(compiles()),smalls_started)
+            assert (most_heavy,most_beside)==(most,beside) and (budget is None or peak<=budget),(jobs,gb,most_heavy,most_beside,peak)
+            assert (jobs,gb)!=(10,0) or peak==100,peak  # (the third big one waits for the other files to be two)
+        gate=False
+        print('Build scheduler: cancellation/resume, cleanup, repair, failed-build preservation, compiler relocation, invalidation and the cap on the biggest files passed')
     finally:
         for pid in list(processes): kill(pid)
         if os.name=='nt':

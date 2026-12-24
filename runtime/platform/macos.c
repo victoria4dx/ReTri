@@ -14,6 +14,7 @@
 #include <unistd.h>
 
 #include "../paths.h"
+#include "../crashreport.h"
 #include "../platform.h"
 #include "darwin_common.h"
 #include "posix_log.h"
@@ -37,6 +38,7 @@ static void log_to_file_in_app(void) {
 }
 
 void plat_cli_begin(void) { cli_keep_stderr(); }
+const char *plat_log_path(void) { return g_log_path; }
 bool plat_cli_write(const char *s, size_t n) { return cli_write(s, n, g_log_path[0] != 0); }
 bool plat_cli_tty(void) { return g_cli_isatty && g_log_path[0]; }
 
@@ -79,6 +81,9 @@ void plat_exec(char *const argv[]) {
     if (plat_exe_path(path, sizeof path)) execv(path, *_NSGetArgv());
 }
 
+#include <spawn.h>
+extern char **environ;
+
 // Fatal error: what happened in plain words (runtime/crash_explain.c) - an alert when running as the app (the
 // terminal shows the log otherwise). CFUserNotification: safe from any thread, no run loop needed.
 void plat_fatal_notice(void) {
@@ -87,6 +92,19 @@ void plat_fatal_notice(void) {
     rt_crash_explain(text, sizeof text, g_log_path);
     if (!g_log_path[0]) return;
     fflush(stderr);
+    // crash reports on: the box in a process of its own, so crashpad gets the crash now rather than once it's closed
+    // (it sees the process end: EXC_CRASH). (platform.h plat_fatal_box)
+    // (posix_spawn with no attributes or file actions: no malloc, which a damaged heap may not survive)
+    char exe[4096];
+    const char *argv[] = {exe, "--crash-notice", text, NULL};
+    pid_t pid;
+    if (crashreport_active() && plat_exe_path(exe, sizeof exe) &&
+        posix_spawn(&pid, exe, NULL, NULL, (char *const *)argv, environ) == 0)
+        return;
+    plat_fatal_box(text);
+}
+
+void plat_fatal_box(const char *text) {
     CFStringRef msg = CFStringCreateWithCString(NULL, text, kCFStringEncodingUTF8);
     CFUserNotificationDisplayAlert(0, kCFUserNotificationStopAlertLevel, NULL, NULL, NULL, CFSTR("ReTri"), msg,
                                    CFSTR("OK"), NULL, NULL, NULL);

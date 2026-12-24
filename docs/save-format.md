@@ -66,6 +66,21 @@ A save is all or nothing, as on the Switch: a file opened for writing on the sav
 the last committed save. A save that can't be written is dropped whole, the game is told it worked (its SDK would
 abort otherwise), and the player gets one warning. `python3 tools/test_save.py` covers this without game files.
 
+## Moving saves (Export saves, Import saves)
+
+Settings > System > Saves (`runtime/saves.c`, `runtime/ui/saves_ui.mm`). A saves file is a .zip laid out as the data
+folder: `retri-saves.txt` (format, app and game version, what each File holds) and `save/save_0/` as it is. The save
+folder goes as one piece, never one File or one data alone: `save.meta` lists the data of both Files, and the file
+select reads it.
+
+Import checks `save.meta` (tag and size) and every `main.bin` (tag, size, checksum) first, zips the save folder it
+replaces into `backups/` (the last 20 are kept), writes the new one as `save/save_0.import`, then renames
+`save/save_0` to `save/save_0.replaced` and the new one into its place. Every save mount (`runtime/services/fs.c`)
+and the start screen make a cut-off import whole first: with `save_0` missing the old folder is put back, otherwise
+what is left of the other two is removed. A .zip without `retri-saves.txt` (an emulator's save folder) or a picked
+`save.meta` is imported the same way: the folder holding `save.meta` is the save folder.
+`python3 tools/test_saves.py` covers it without game files.
+
 ## Loading a save directly
 
 `--load-save` (or `LARECOMP_LOAD_SAVE`) boots straight into File 1 or 2, a row of its data list, or a save folder from

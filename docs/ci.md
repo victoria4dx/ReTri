@@ -38,6 +38,11 @@ the nightly page only; to ship one with releases, add it to `RELEASE` in `releas
 - `UPDATE_SIGNING_KEY`: signs the update files. Never printed or uploaded.
 - `ANDROID_KEYSTORE_B64`, `ANDROID_KEYSTORE_PASSWORD`: the APK signing key ([android.md](android.md)). Without them
   the nightly APK is built and checked but not put up.
+- `SENTRY_DSN` (optional): where opt-in crash reports go (`runtime/crashreport.cpp`, the project's own Sentry
+  project). With it, `release.yml` and `nightly.yml` build macOS, Windows x64 and Linux x64 with `CRASH_REPORTS=1`
+  (environment `release` / `nightly`); without it, nothing changes. `SENTRY_AUTH_TOKEN` plus the variables
+  `SENTRY_ORG` and `SENTRY_PROJECT` also upload the debug symbols (`tools/sentry_symbols.sh`), so reports name
+  functions. `ci.yml` builds the reporting variant on each desktop without a DSN.
 - `MAC_RUNNER` (a repository variable, optional): the labels of a Mac runner of our own as a JSON list, e.g.
   `["self-hosted", "macos-vm"]`. Once set, `ci.yml` runs the macOS and iOS jobs on every run, there.
 

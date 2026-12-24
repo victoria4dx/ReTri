@@ -26,6 +26,7 @@
 
 #include <math.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -40,6 +41,7 @@
 #include "recolour.h"
 #include "skin_face.h"
 #include "tegra.h"
+#include "tex_hash.h"
 
 #define STBTT_STATIC
 #define STB_TRUETYPE_IMPLEMENTATION
@@ -47,7 +49,7 @@
 
 enum { K_BC5, K_BC3, K_ASTC4, K_RGBA8, K_BC1, K_BC7, K_OTHER /* identified only */ };
 enum { R_A = 1, R_B, R_X, R_Y, R_L, R_R, R_ZL, R_ZR, R_PLUS, R_MINUS, R_HERO, R_SHEET, R_TUNIC, R_TUNIC_RED, R_TUNIC_BLUE,
-       R_HEART, R_SKIN, R_TITLE_LOGO, R_FILE_FRAME };
+       R_HEART, R_SKIN, R_TITLE_LOGO, R_FILE_FRAME, R_FILE_ENTRY, R_FILE_CURSOR, R_COM_CURSOR, R_FILE_BUTTON };
 enum { STYLE_NINTENDO, STYLE_XBOX, STYLE_PS };
 // labels: R_A..R_MINUS = the button that role is on by default; or these
 enum { L_LS = 32, L_RS, L_DUP, L_DDOWN, L_DLEFT, L_DRIGHT, L_OTHER };
@@ -60,7 +62,7 @@ typedef struct {
     char name[32];
 } Ref;
 
-static Ref g_refs[96];
+static Ref g_refs[128];
 static int g_nrefs;
 static pthread_once_t g_once = PTHREAD_ONCE_INIT;
 
@@ -90,10 +92,18 @@ static uint64_t rd64(const uint8_t *p) { return rd32(p) | (uint64_t)rd32(p + 4) 
 static bool g_scanning_link;  // (Playerlink.bfres: its face maps are Link's skin)
 
 static int role_of(const char *name) {
-    if (game_other()) {  // (EoW: only its button glyphs)
+    if (game_other()) {  // (EoW: its button glyphs, and what tells its title and file select apart)
         static const struct { const char *prefix; int role; } e[] = {
             {"ButtonA_", R_A}, {"ButtonB_", R_B}, {"ButtonX_", R_X}, {"ButtonY_", R_Y}, {"ButtonL_", R_L},
             {"ButtonR_", R_R}, {"ButtonZL_", R_ZL}, {"ButtonZR_", R_ZR}, {"ButtonPlus_", R_PLUS}, {"ButtonMinus_", R_MINUS},
+            // the title's logo (Title.arc's Title; Event_Title.arc's copy is the story's title card: told apart by a
+            // level being loaded), the file list's files (Keep.arc FileOperate: L_Btn_FileOperate's window W_BG_00, its
+            // corners FileOperateWin_00 and edges _02; not _01, W_Line_00's, another pane) and its cursor, and the
+            // buttons under the picked file (FileSelect: Start, Copy, Delete; L_Btn_Com)
+            {"Title_00^", R_TITLE_LOGO}, {"TitleWW_", R_TITLE_LOGO}, {"TitleKO_", R_TITLE_LOGO},
+            {"TitleSC_", R_TITLE_LOGO}, {"TitleTC_", R_TITLE_LOGO}, {"FileOperateWin_00^", R_FILE_ENTRY},
+            {"FileOperateWin_02^", R_FILE_ENTRY},
+            {"FileOperateCursor_0", R_FILE_CURSOR}, {"ComCursor_0", R_COM_CURSOR}, {"ListButton_0", R_FILE_BUTTON},
         };
         for (unsigned i = 0; i < sizeof e / sizeof *e; i++)
             if (!strncmp(name, e[i].prefix, strlen(e[i].prefix))) return e[i].role;
@@ -127,7 +137,11 @@ static void add_ref(int role, int kind, int srgb, uint32_t w, uint32_t h, uint32
                     const char *name, uint32_t bhl) {
     for (int i = 0; i < g_nrefs; i++)  // (the archives share copies of the same textures)
         if (g_refs[i].w == w && g_refs[i].h == h && g_refs[i].size == size && !memcmp(g_refs[i].data, data, size)) return;
-    if (g_nrefs == (int)(sizeof g_refs / sizeof *g_refs)) return;
+    if (g_nrefs == (int)(sizeof g_refs / sizeof *g_refs)) {
+        static int nlog;
+        if (nlog++ < 4) LOG("[texpatch] the known textures' table is full: %s left out\n", name);
+        return;
+    }
     Ref *r = &g_refs[g_nrefs++];
     *r = (Ref){(uint8_t)role, (uint8_t)kind, (uint8_t)srgb, (uint8_t)bhl, (uint16_t)w, (uint16_t)h, (uint16_t)levels, size,
                malloc(size), ""};
@@ -157,7 +171,7 @@ static void scan_bntx(const uint8_t *b, size_t len, bool sheet) {
         if (data + size > len) continue;
         int kind = (fmt >> 8) == 0x1e ? K_BC5 : (fmt >> 8) == 0x1c ? K_BC3 : (fmt >> 8) == 0x2d ? K_ASTC4 :
                    (fmt >> 8) == 0x0b ? K_RGBA8 : (fmt >> 8) == 0x1a ? K_BC1 : (fmt >> 8) == 0x20 ? K_BC7 : -1;
-        if (kind < 0 && (role == R_TITLE_LOGO || role == R_FILE_FRAME)) kind = K_OTHER;  // (the logo: 0x09, never decoded)
+        if (kind < 0 && role >= R_TITLE_LOGO) kind = K_OTHER;  // (identified only: the logo is 0x09, never decoded)
         if (kind < 0 || (sheet && kind != K_RGBA8 && kind != K_BC7)) continue;
         add_ref(role, kind, (fmt & 0xff) == 6, w, h, levels, b + data, size, name, rd32(t + 36) & 7);
     }
@@ -236,6 +250,7 @@ static void load_refs(void) {
     if (game_other()) {  // Echoes of Wisdom: its button glyphs only
         scan_sarc("region_common/ui/GameMain.arc");
         scan_sarc("region_common/ui/Keep.arc");
+        scan_sarc("region_common/ui/Title.arc");
         size_t len;
         uint8_t *f = read_all("region_common/ui/Pictogram.bffnt", &len);
         if (f) {
@@ -244,7 +259,7 @@ static void load_refs(void) {
                 if (!memcmp(f + i, "BNTX\0\0\0\0", 8)) { scan_bntx(f + i, len - i, true); break; }
             free(f);
         }
-        LOG("[texpatch] %d known textures (button glyphs, pictogram sheet)\n", g_nrefs);
+        LOG("[texpatch] %d known textures (button glyphs, pictogram sheet, title, file select)\n", g_nrefs);
         return;
     }
     scan_sarc("region_common/ui/Game.arc");
@@ -288,7 +303,42 @@ static int ref_of(int role) {
 static TexLayout g_tunic_layout;  // (the game's tunic texture: its levels' places in the map's data)
 static bool g_tunic_layout_ok;
 
-static _Atomic uint64_t g_screen_seen[2];  // when the title's logo / the file select's frame was last drawn
+static _Atomic uint64_t g_screen_seen[3];  // when the title's logo / the file select's frame / (EoW) a button was last drawn
+// EoW's file list: where its files and its cursor were drawn lately (layout units: 1920 x 1080, y up, origin in the middle)
+typedef struct { float x, y; bool com; uint64_t at; } Spot;
+#define SPOTS 32
+static Spot g_file_at[SPOTS], g_cursor_at[SPOTS];
+static _Atomic unsigned g_file_next, g_cursor_next;
+
+int texpatch_eow_files(float *ys, int max, float *cursor_y) {
+    uint64_t now = plat_now_ns(), recent = 150000000ull;  // (the last frame drawn: a hitch or a slow phone too)
+    Spot f[SPOTS];
+    memcpy(f, g_file_at, sizeof f);
+    // only the newest frame's: its draws come together, the frame before at least a frame's time earlier (while the
+    // list moves, older places would count one file twice)
+    uint64_t newest = 0;
+    for (int k = 0; k < SPOTS; k++) if (now - f[k].at <= recent && f[k].at > newest) newest = f[k].at;
+    int n = 0;
+    for (int k = 0; k < SPOTS && newest; k++) {
+        if (newest - f[k].at > 10000000ull) continue;  // (10 ms: one frame's draws, a phone's slow ones too)
+        bool dup = false;
+        for (int i = 0; i < n && !dup; i++) dup = fabsf(ys[i] - f[k].y) < 100;  // (one file: 200 high, ~275 apart)
+        if (!dup && n < max) ys[n++] = f[k].y;
+    }
+    for (int i = 1; i < n; i++)  // (top first)
+        for (int j = i; j > 0 && ys[j] > ys[j - 1]; j--) { float t = ys[j]; ys[j] = ys[j - 1], ys[j - 1] = t; }
+    // the cursor: the newest in the middle, the file list's own (FileOperateCursor) before the common one
+    uint64_t best = 0;
+    bool best_com = true;
+    *cursor_y = NAN;
+    for (int k = 0; k < SPOTS; k++) {
+        Spot s = g_cursor_at[k];
+        if (now - s.at > recent || fabsf(s.x) > 300) continue;  // (the list's: in the middle)
+        if (s.com ? !(best_com && s.at > best) : !(best_com || s.at > best)) continue;  // (none yet counts as common)
+        best = s.at, best_com = s.com, *cursor_y = s.y;
+    }
+    return n;
+}
 // ------------------------------------------------------------------ Echoes of Wisdom: the echo and item icons
 // The echoes' and items' icons (IconCopyActor.arc, IconItem.arc), known by a hash of their data as stored, so the
 // touch controls can show what's on Y (texpatch_eow_y_icon). Ids from TEXPATCH_EOW_ICON_BASE (identified only).
@@ -304,12 +354,6 @@ static int g_nicons;
 static pthread_once_t g_icons_once = PTHREAD_ONCE_INIT;
 static _Atomic uint64_t *g_icon_seen;  // (per icon: when a draw last sampled it, plat_now_ns)
 static float (*g_icon_at)[2];          // (and where: the pane's position, layout units; NAN when not known)
-
-static uint64_t fnv64(const uint8_t *p, size_t n) {
-    uint64_t h = 1469598103934665603ull;
-    for (size_t i = 0; i < n; i++) h = (h ^ p[i]) * 1099511628211ull;
-    return h;
-}
 
 static void load_icons(void) {
     static const char *const arcs[] = {"region_common/ui/IconCopyActor.arc", "region_common/ui/IconItem.arc"};
@@ -344,7 +388,7 @@ static void load_icons(void) {
                     if (g_nicons == cap) g_icons = realloc(g_icons, (size_t)(cap = cap ? cap * 2 : 128) * sizeof *g_icons);
                     EowIcon *ic = &g_icons[g_nicons++];
                     ic->w = (uint16_t)rd32(t + 20), ic->h = (uint16_t)rd32(t + 24), ic->size = size;
-                    ic->hash = fnv64(b + data, size);
+                    ic->hash = tex_hash_full(b + data, size);
                     memcpy(ic->name, b + name_at + 2, nl);
                     ic->name[nl] = 0;
                 }
@@ -364,7 +408,7 @@ static int eow_icon_identify(const NvnTexture *t, uint64_t total) {
     for (int i = 0; i < g_nicons; i++) {
         const EowIcon *ic = &g_icons[i];
         if (ic->w != t->width || ic->h != t->height || ic->size > total) continue;
-        if (hashed != ic->size) h = fnv64((const uint8_t *)(uintptr_t)t->addr, hashed = ic->size);
+        if (hashed != ic->size) h = tex_hash_full((const uint8_t *)(uintptr_t)t->addr, hashed = ic->size);
         if (h == ic->hash) {
             static int nlog;
             if (nlog++ < 16) LOG("[texpatch] icon %s (%ux%u) uploaded\n", ic->name, ic->w, ic->h);
@@ -374,23 +418,49 @@ static int eow_icon_identify(const NvnTexture *t, uint64_t total) {
     return -1;
 }
 
-// The icon on the HUD's Y (slot 0) or X (1) button. Where the HUD's buttons are known (runtime/hle/hud_eow.c), the
-// icon drawn there; else, for Y, the one icon the HUD draws in play. When none is (a cutscene) or the slot can't be
+// Where the Y, X and A letters (ButtonY_00^w ..: the HUD's buttons' and the prompts') were last drawn: a few per frame
+static struct { float x, y; _Atomic uint64_t at; } g_letter_at[3][8];
+static _Atomic unsigned g_letter_next[3];
+
+// (the icon seen in the last few frames within r of x, y; *n: how many, up to 2. The render thread is a frame or two
+// behind.)
+static int eow_icon_near(float x, float y, float r, uint64_t now, int *n) {
+    int one = -1;
+    *n = 0;
+    for (int i = 0; i < g_nicons && *n < 2; i++)
+        if (now - g_icon_seen[i] < 150000000ull && fabsf(g_icon_at[i][0] - x) < r && fabsf(g_icon_at[i][1] - y) < r) one = i, ++*n;
+    return one;
+}
+
+// The icon on the HUD's Y (slot 0), X (1) or A (2) button. Where the HUD's buttons are known (runtime/hle/hud_eow.c),
+// the icon drawn there; else, for Y, the one icon the HUD draws in play. When none is (a cutscene) or the slot can't be
 // told (the echo list, the menus: many at once), the last one stays. NULL until one is seen.
+// Swordfighter Form has its own buttons (#278): the sword on Y, the bow on X, bombs on A, each shown once Link has it
+// and placed by how many there are. Each is told by the letter on it, drawn 42 units up and left of its icon (as on
+// the other layouts' buttons). Out of the form A has none.
 const char *texpatch_eow_slot_icon(int slot) {
     extern bool hud_eow_slot_at(int slot, float *x, float *y);
-    static int last[2] = {-1, -1};
-    if (!g_icon_seen || slot < 0 || slot > 1) return NULL;
-    uint64_t now = plat_now_ns(), recent = 150000000ull;  // (a few frames; the render thread is a frame or two behind)
-    float sx, sy;
-    int one = -1, n = 0;
-    if (hud_eow_slot_at(slot, &sx, &sy)) {
+    extern int hud_eow_link_parts(float xy[3][2]);
+    static int last[3] = {-1, -1, -1};
+    static bool link;  // (Swordfighter Form's buttons were up)
+    if (!g_icon_seen || slot < 0 || slot > 2) return NULL;
+    uint64_t now = plat_now_ns();
+    float xy[3][2], sx, sy;
+    int one = -1, n = 0, np = hud_eow_link_parts(xy);
+    if ((np > 0) != link) link = np > 0, last[0] = last[1] = last[2] = -1;  // (the other layout's icons)
+    if (link) {
+        for (int k = 0; k < np && one < 0; k++)
+            for (int j = 0; j < 8; j++)
+                if (now - g_letter_at[slot][j].at < 150000000ull && fabsf(g_letter_at[slot][j].x + 42 - xy[k][0]) < 20 &&
+                    fabsf(g_letter_at[slot][j].y + 42 - xy[k][1]) < 20) {
+                    if ((one = eow_icon_near(xy[k][0], xy[k][1], 30, now, &n)) < 0) one = -2;
+                    break;
+                }
+        if (one == -1) return NULL;  // (no button with this letter: Link hasn't that item)
+    } else if (slot < 2 && hud_eow_slot_at(slot, &sx, &sy)) one = eow_icon_near(sx, sy, 60, now, &n);
+    else if (slot == 0)
         for (int i = 0; i < g_nicons && n < 2; i++)
-            if (now - g_icon_seen[i] < recent && fabsf(g_icon_at[i][0] - sx) < 60 && fabsf(g_icon_at[i][1] - sy) < 60) one = i, n++;
-    } else if (slot == 0) {
-        for (int i = 0; i < g_nicons && n < 2; i++)
-            if (now - g_icon_seen[i] < recent) one = i, n++;
-    }
+            if (now - g_icon_seen[i] < 150000000ull) one = i, n++;
     if (n == 1) last[slot] = one;
     return last[slot] >= 0 ? g_icons[last[slot]].name : NULL;
 }
@@ -403,6 +473,20 @@ void texpatch_note_draw_at(int id, const float *ui, uint64_t size) {
         g_icon_at[id - TEXPATCH_EOW_ICON_BASE][0] = ok ? ui[19] : NAN;
         g_icon_at[id - TEXPATCH_EOW_ICON_BASE][1] = ok ? ui[23] : NAN;
     }
+    int r = id >= 0 && id < g_nrefs ? g_refs[id].role : 0, k = r == R_Y ? 0 : r == R_X ? 1 : r == R_A ? 2 : -1;
+    if ((r == R_FILE_ENTRY || r == R_FILE_CURSOR || r == R_COM_CURSOR) && ui && size >= 24 * 4) {  // (EoW's file list)
+        Spot *ring = r == R_FILE_ENTRY ? g_file_at : g_cursor_at;
+        unsigned j = atomic_fetch_add(r == R_FILE_ENTRY ? &g_file_next : &g_cursor_next, 1) % SPOTS;
+        ring[j].at = 0;  // (a reader meanwhile skips it)
+        atomic_thread_fence(memory_order_release);
+        ring[j].x = ui[19], ring[j].y = ui[23], ring[j].com = r == R_COM_CURSOR;
+        atomic_thread_fence(memory_order_release);
+        ring[j].at = plat_now_ns();
+    }
+    if (k >= 0 && ui && size >= 24 * 4) {  // (the HUD's buttons' letters: which is which in Swordfighter Form)
+        unsigned j = atomic_fetch_add(&g_letter_next[k], 1) % 8;
+        g_letter_at[k][j].x = ui[19], g_letter_at[k][j].y = ui[23], g_letter_at[k][j].at = plat_now_ns();
+    }
     texpatch_note_draw(id);
 }
 
@@ -413,10 +497,16 @@ void texpatch_note_draw(int id) {
     }
     if (id < 0 || id >= g_nrefs) return;
     int r = g_refs[id].role;
-    if (r == R_TITLE_LOGO || r == R_FILE_FRAME) g_screen_seen[r == R_FILE_FRAME] = plat_now_ns();
+    if (r == R_TITLE_LOGO || r == R_FILE_FRAME || r == R_FILE_ENTRY) g_screen_seen[r != R_TITLE_LOGO] = plat_now_ns();
+    if (r == R_FILE_BUTTON) g_screen_seen[2] = plat_now_ns();
 }
 int texpatch_title_screen(void) {
     uint64_t now = plat_now_ns(), recent = 300000000ull;  // (the render thread is a frame or two behind)
+    if (game_other()) {  // EoW: not with a level loaded (the story's title card shows the same logo)
+        extern int warp_other_in_play(void);  // runtime/hle/warp_other.c
+        if (warp_other_in_play()) return 0;
+        if (now - g_screen_seen[1] < recent) return now - g_screen_seen[2] < recent ? 3 : 2;  // (3: a file picked)
+    }
     if (now - g_screen_seen[1] < recent) return 2;
     if (now - g_screen_seen[0] < recent) return 1;
     return 0;
@@ -1366,7 +1456,7 @@ void texpatch_apply(int id, uint32_t layer, uint32_t lv, uint8_t *blocks, uint32
     }
     if (r->role == R_SKIN) { skin_apply(id, lv, blocks, w, h, row, false, !strncmp(r->name, "MI_mouth_alb", 12), NULL); return; }
     if (lv || r->w != w || r->h != h) return;
-    if (r->role == R_HEART || r->role == R_TITLE_LOGO || r->role == R_FILE_FRAME) return;
+    if (r->role == R_HEART || r->role >= R_TITLE_LOGO) return;
     if (r->role == R_HERO) {  // fully transparent (BC5 blocks of zeros)
         if (hide_hero()) for (uint32_t y = 0; y < (h + 3) / 4; y++) memset(blocks + y * row, 0, (w + 3) / 4 * 16);
         return;

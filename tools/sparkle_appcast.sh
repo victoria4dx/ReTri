@@ -3,7 +3,8 @@
 # .dmg, signed with UPDATE_SIGNING_KEY (EdDSA, the same key as the Windows and Linux manifests:
 # tools/update_sign.cpp). It goes on the release next to the .dmg; the apps read it from
 # releases/latest/download/ (releases) or releases/download/nightly/ (nightlies), tools/bundle_macos.sh. Without the
-# key it only warns: no feed, and the app's Download still works.
+# key it stops the build for a release or a nightly (Update would fail for every Mac player); test builds and forks
+# only warn.
 # Usage: tools/sparkle_appcast.sh <tag the release is published under: v0.7.0 or nightly> <dmg>
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -13,6 +14,13 @@ DMG=$2
 OUT=build/dist/appcast-macOS.xml
 rm -f "$OUT"
 if [ -z "${UPDATE_SIGNING_KEY:-}" ]; then
+    case "$REL" in
+    test-*|ci-test-*) ;;
+    *) if [ "${GITHUB_REPOSITORY:-peiikai/ReTri}" = peiikai/ReTri ]; then
+           echo "::error::UPDATE_SIGNING_KEY is not set: no Sparkle feed for macOS, so Update would fail for every player"
+           exit 1
+       fi ;;
+    esac
     echo "::warning::UPDATE_SIGNING_KEY is not set: no Sparkle feed for macOS (players there update with Download)"
     exit 0
 fi

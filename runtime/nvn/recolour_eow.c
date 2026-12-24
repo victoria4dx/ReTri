@@ -13,7 +13,9 @@
 #include "../settings.h"
 #include "recolour.h"
 
-enum { E_HAIR = 1, E_CLOAK, E_BODY, E_HEART, E_GRASS, E_LEAVES, E_SAND, E_WATER, E_FENCE, E_WALL, E_HOUSE, E_ROOF, E_DUNE };
+// E_CANOPY: the trees' crowns (MI_Tree*), on the Leaves row but taking its colour as a whole (tint)
+enum { E_HAIR = 1, E_CLOAK, E_BODY, E_HEART, E_GRASS, E_LEAVES, E_SAND, E_WATER, E_FENCE, E_WALL, E_HOUSE, E_ROOF, E_DUNE,
+       E_CANOPY };
 
 static bool has(const char *t, const char *p) { return strstr(t, p) != NULL; }
 static bool pre(const char *t, const char *p) { return !strncmp(t, p, strlen(p)); }
@@ -42,9 +44,13 @@ static int world(const char *t) {
     if (pre(t, "MI_Water_a") || pre(t, "MI_Water_b")) return E_WATER;
     if (pre(t, "MI_Bd") && has(t, "House")) return has(t, "_roof_00") ? E_ROOF : E_HOUSE;
     if (has(t, "Fence") || has(t, "fence")) return E_FENCE;
-    if (has(t, "_leaf") || has(t, "Leaf_") || pre(t, "MI_TreeForest_") || pre(t, "MI_TreeHyrule_00") ||
-        pre(t, "MI_TreeJungle") || pre(t, "MI_TreeHebra_"))
-        return E_LEAVES;
+    // (the trees' crowns: their own maps, or the whole tree's with the trunk out of the hue window; MI_Tree*_stem,
+    // the dead and desert trees keep theirs. The Hebra trees' crowns are mostly snow, pale blue: whole, it took the
+    // colour too - only their leaves move, E_LEAVES)
+    if (pre(t, "MI_TreeForest_") || pre(t, "MI_TreeHyrule_00") || pre(t, "MI_TreeJungle") ||
+        (pre(t, "MI_Tree") && has(t, "_leaf")))
+        return E_CANOPY;
+    if (has(t, "_leaf") || has(t, "Leaf_") || pre(t, "MI_TreeHebra_")) return E_LEAVES;
     if (has(t, "SandySoil")) return 0;
     if (pre(t, "MI_Field_Beach_001_06")) return E_GRASS;
     if (pre(t, "MI_Field_Beach_001_02") || pre(t, "MI_Field_Beach_001_03")) return E_SAND;
@@ -147,6 +153,9 @@ static const Typical k_typ[] = {
     [E_HOUSE] = {22, 0.8f, 0.55f, 0.05f, 0.6f, 0.35f},  // (the roof tiles in the houses' maps; their wood is paler)
     [E_ROOF] = {51, 0.79f, 0.56f, 0.08f, 0.2f, 0.35f},  // (the thatched roofs: Suthorn Village)
     [E_DUNE] = {38, 0.85f, 0.85f, 0.1f, 0.3f, 0.35f},  // (the deep yellow sands: the desert, the forests' paths)
+    // (the crowns, whole: hues 35-215 around the leaves' green - their yellow-lit and teal-shaded parts; the trunks,
+    // brown, stay out. min_sat and spread: tint)
+    [E_CANOPY] = {125, 0.95f, 0.4f, 0.25f, 0, 0.35f},
 };
 
 static const CosColour *row(int cls, int *slot) {
@@ -155,7 +164,7 @@ static const CosColour *row(int cls, int *slot) {
     case E_CLOAK: case E_BODY: *slot = COL_SLOT_TUNIC; return &g_settings.tunic;  // (the Outfit row: larecomp.ini tunic)
     case E_HEART: *slot = COL_SLOT_HEARTS; return &g_settings.hearts;
     case E_GRASS: *slot = COL_SLOT_GRASS; return &g_settings.grass;
-    case E_LEAVES: *slot = COL_SLOT_LEAVES; return &g_settings.leaves;
+    case E_LEAVES: case E_CANOPY: *slot = COL_SLOT_LEAVES; return &g_settings.leaves;
     case E_SAND: case E_DUNE: *slot = COL_SLOT_SAND; return &g_settings.sand;
     case E_WATER: *slot = COL_SLOT_WATER; return &g_settings.water;
     case E_FENCE: *slot = COL_SLOT_FENCES; return &g_settings.fences;
@@ -172,9 +181,19 @@ static bool tint(int cls, float t[8]) {
     const Typical *k = &k_typ[cls];
     float sh, sf, vf;
     col_mapping(k->h / 360.0f, k->s, k->v, rgb, &sh, &sf, &vf);
-    recolour_pack(t, sh, sf, vf, recolour_deg(k->h), k->width, k->min_sat, k->spread);
+    float min_sat = k->min_sat, spread = k->spread;
+    if (cls == E_CANOPY) {
+        // (a canopy, as LAS's: every colour of the crown moves, greys included, at least 3/4 of the colour's saturation,
+        // its hues pulled closer together, and a brighter colour lifts the shading on a curve rather than clipping the lit
+        // tops to white - the shader's whole-map window, recolour_pack min_sat < 0. Only the greens moving left a red
+        // canopy washed-out pink)
+        float h, ts, tv;
+        col_hsv(rgb, &h, &ts, &tv);
+        min_sat = -(0.75f * ts + 1e-3f), spread -= 0.15f;
+    }
+    recolour_pack(t, sh, sf, vf, recolour_deg(k->h), k->width, min_sat, spread);
     return true;
 }
 
-RecolourOption g_recolour_eow = {"eow", NULL, 0, E_HAIR, E_DUNE, tint};
+RecolourOption g_recolour_eow = {"eow", NULL, 0, E_HAIR, E_CANOPY, tint};
 void recolour_eow_sources(void) { sources(); }
