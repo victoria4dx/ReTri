@@ -138,7 +138,7 @@ jobs:
           LARECOMP_AVX512=0 build/test-avx512
       - name: 3D cameras (which uniform blocks get one for each eye)
         run: |
-          clang -O1 -Iruntime tools/test_stereo.c -lm -o build/test-stereo
+          clang -O1 -Iruntime tools/test_stereo.c runtime/avx512.c -lm -o build/test-stereo
           build/test-stereo
       - name: Settings regression tests
         run: python3 tools/test_settings.py
@@ -298,7 +298,7 @@ jobs:
           build/test-soft-tracking
       - name: 3D cameras (which uniform blocks get one for each eye)
         run: |
-          clang -O1 -Iruntime tools/test_stereo.c -lm -o build/test-stereo
+          clang -O1 -Iruntime tools/test_stereo.c runtime/avx512.c -lm -o build/test-stereo
           build/test-stereo
       - name: Settings regression tests
         run: python3 tools/test_settings.py
@@ -415,7 +415,7 @@ jobs:
           LARECOMP_AVX512=0 build/test-avx512
       - name: 3D cameras (which uniform blocks get one for each eye)
         run: |
-          clang -O1 -Iruntime tools/test_stereo.c -lm -o build/test-stereo.exe
+          clang -O1 -Iruntime tools/test_stereo.c runtime/avx512.c -lm -o build/test-stereo.exe
           build/test-stereo
       - name: Settings regression tests
         run: python3 tools/test_settings.py
