@@ -169,6 +169,7 @@ static bool hold_30(bool on) {
 // for the next vsync, not one already passed). Held, a frame that started after vsync S may not let the game start
 // the next one before S + 2: if vsync S + 1 hasn't come yet, wait for it here. (The time counts as blocked: idle.)
 extern volatile uint64_t g_vsync_count, g_vsync_ns;  // runtime/hle/vi.c
+extern uint64_t g_vsync_period;
 static void hold_cadence(bool held) {
     static uint64_t v_exit;  // the vsync count when the game last went on from here (its next frame: from the vsync after)
     if (held && v_exit) {
@@ -178,7 +179,7 @@ static void hold_cadence(bool held) {
             uint64_t vt = __atomic_load_n(&g_vsync_ns, __ATOMIC_ACQUIRE);  // (first: the count is then at least its vsync's,
             n = __atomic_load_n(&g_vsync_count, __ATOMIC_ACQUIRE);          // so a vsync in between only wakes us early)
             if (n >= target || plat_now_ns() - t0 > 40000000ull) break;
-            uint64_t at = vt + (target - n) * 16666667ull + 250000ull;
+            uint64_t at = vt + (target - n) * g_vsync_period + 250000ull;
             uint64_t now = plat_now_ns();
             plat_sleep_until_ns(at > now + 100000ull ? at : now + 100000ull);
         }
@@ -276,7 +277,7 @@ void pace_other_cadence(void) {
         for (;;) {  // (bounded, as hold_cadence: a stalled vsync timer must not stall the game)
             uint64_t vt = __atomic_load_n(&g_vsync_ns, __ATOMIC_ACQUIRE), n = __atomic_load_n(&g_vsync_count, __ATOMIC_ACQUIRE);
             if (n >= target || plat_now_ns() - t0 > (uint64_t)interval * 20000000ull) break;
-            uint64_t at = vt + (target - n) * 16666667ull + 250000ull, now = plat_now_ns();
+            uint64_t at = vt + (target - n) * g_vsync_period + 250000ull, now = plat_now_ns();
             plat_sleep_until_ns(at > now + 100000ull ? at : now + 100000ull);
         }
         g_blocked_ns += plat_now_ns() - t0;

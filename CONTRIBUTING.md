@@ -133,6 +133,8 @@ None of these need game files unless they say so. CI runs most of them on every 
   (what each shipped build offers).
 - The AVX-512 loops against the plain ones: `clang -O2 -Iruntime tools/test_avx512.c runtime/avx512.c
   runtime/nvn/tegra.c -o build/test-avx512 && build/test-avx512` (on a CPU without AVX-512 only the plain ones run).
+- The 3D cameras (which uniform blocks get one for each eye): `clang -O1 -Iruntime tools/test_stereo.c -lm -o
+  build/test-stereo && build/test-stereo`.
 - Linux soft page write tracking: `clang -O2 -pthread tools/test_soft_tracking.c -o build/test-soft-tracking &&
   build/test-soft-tracking` (needs 4K pages: Linux, or macOS with `-arch x86_64`).
 - Windows: `python tools/test_windows_processes.py` (helper processes and crash exit codes).

@@ -238,12 +238,13 @@ static void trigger_capture(uint64_t frame) {
 
 // Render thread, once a frame: the test hooks queue warps (handed to the game by warp_other_game_tick).
 void warp_other_frame(uint64_t frame) {
-    static long test_at = -1;  // (test) LARECOMP_WARP_AT=<frame>:<level>:<locator>
+    static long test_at = -1;  // (test) LARECOMP_WARP_AT=<frame>:<level>:<locator>,... (ascending)
+    static const char *next;
     static char tl[64], tc[64];
-    if (test_at < 0) {
-        const char *e = getenv("LARECOMP_WARP_AT");
-        test_at = 0;
-        if (e && sscanf(e, "%ld:%63[^:]:%63s", &test_at, tl, tc) != 3) test_at = 0;
+    if (test_at < 0) next = getenv("LARECOMP_WARP_AT");
+    if (test_at < 0 || (test_at && (long)frame > test_at)) {
+        if (!next || sscanf(next, "%ld:%63[^:]:%63[^, ]", &test_at, tl, tc) != 3) test_at = 0;
+        next = next && strchr(next, ',') ? strchr(next, ',') + 1 : NULL;
     }
     tour_frame(frame);
     trigger_capture(frame);

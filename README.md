@@ -211,6 +211,10 @@ These are under Video and General in ReTri's menu.
   with bars.
 - **Upscaler:** MetalFX (Apple) or AMD FSR 1 (Windows, Linux, Android) sharpens the picture when the game renders
   below your screen's resolution. It does nothing at full resolution.
+- **3D display** (Windows and Linux): stereoscopic 3D from two real camera views. Side by side and Over-under are for 3D
+  TVs, projectors and headsets; LeiaSR is for Acer SpatialLabs and Samsung Odyssey 3D screens, with their own software
+  installed. It takes about twice the GPU work. Auto convergence keeps the depth comfortable through camera moves and
+  cutscenes. If you see ghosting, lower **3D depth**. More in [docs/stereo-3d.md](docs/stereo-3d.md).
 - **Ambient occlusion:** the soft shadows in corners and around objects. Default matches the Switch, High is
   sharper, Off removes them.
 - **Remove tilt-shift blur** (General) turns off the blur at the top and bottom of the screen.

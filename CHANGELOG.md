@@ -23,6 +23,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Android, iPhone and iPad: the title screen and the file list now work by touch, as in LAS Recomp. "Tap to start"
   shows on the title, and "Tap a file to play" on the file list, where a tap on a file picks it. Both are in the
   menu language (#302).
+- Stereoscopic 3D (Windows and Linux): Settings > Video > 3D draws the game from two cameras, one for each eye. Side by
+  side, Over-under, or LeiaSR for Acer SpatialLabs and Samsung Odyssey 3D screens, with Auto convergence, depth and Swap
+  eyes. Off by default.
 
 ### Changed
 - After PLAY, a short notice at the top of the screen says how to open the menu ("Press F1 or Home to open menu").

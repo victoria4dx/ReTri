@@ -136,6 +136,10 @@ jobs:
           clang -O2 -Iruntime tools/test_avx512.c runtime/avx512.c runtime/nvn/tegra.c -o build/test-avx512
           build/test-avx512
           LARECOMP_AVX512=0 build/test-avx512
+      - name: 3D cameras (which uniform blocks get one for each eye)
+        run: |
+          clang -O1 -Iruntime tools/test_stereo.c -lm -o build/test-stereo
+          build/test-stereo
       - name: Settings regression tests
         run: python3 tools/test_settings.py
       - name: AppImage app menu entry (runtime/desktop_entry.c)
@@ -292,6 +296,10 @@ jobs:
         run: |
           clang -O2 -pthread tools/test_soft_tracking.c -o build/test-soft-tracking
           build/test-soft-tracking
+      - name: 3D cameras (which uniform blocks get one for each eye)
+        run: |
+          clang -O1 -Iruntime tools/test_stereo.c -lm -o build/test-stereo
+          build/test-stereo
       - name: Settings regression tests
         run: python3 tools/test_settings.py
       - name: AppImage app menu entry (runtime/desktop_entry.c)
@@ -405,6 +413,10 @@ jobs:
           clang -O2 -Iruntime tools/test_avx512.c runtime/avx512.c runtime/nvn/tegra.c -o build/test-avx512.exe
           build/test-avx512
           LARECOMP_AVX512=0 build/test-avx512
+      - name: 3D cameras (which uniform blocks get one for each eye)
+        run: |
+          clang -O1 -Iruntime tools/test_stereo.c -lm -o build/test-stereo.exe
+          build/test-stereo
       - name: Settings regression tests
         run: python3 tools/test_settings.py
       - name: Game-files delete guard (junctions, outside the data folder)

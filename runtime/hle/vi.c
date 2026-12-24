@@ -12,11 +12,18 @@ uint32_t vi_vsync_handle(void) { return vsync_r; }
 volatile uint64_t g_vsync_count;  // vsyncs signalled so far (runtime/hle/framepace.c, runtime/nvn/pace.c)
 volatile uint64_t g_vsync_ns;     // plat_now_ns() of the latest (stored after the count: count >= the vsync it's from;
                                   // also frame interpolation's game timeline)
+uint64_t g_vsync_period = 16666667;  // ns (set before the first vsync; tests: LARECOMP_VSYNC_HZ)
 uint64_t g_native_window;
 
 static void *vsync_thread(void *arg) {
     (void)arg;
-    const uint64_t period = 16666667;
+    // LARECOMP_VSYNC_HZ=<rate>[:<vsync>] (tests): the display's rate as the game sees it, from that vsync on. Above 60 the
+    // game itself runs faster - a scene is reached sooner, and at a rate it can't hold a run shows what a frame costs
+    // without the 60 fps cap
+    const char *hz = getenv("LARECOMP_VSYNC_HZ");
+    const uint64_t hz_from = hz && strchr(hz, ':') ? strtoull(strchr(hz, ':') + 1, NULL, 10) : 0;
+    if (!(hz && atof(hz) >= 1)) hz = NULL;
+    uint64_t period = g_vsync_period;
     plat_thread_realtime(period);
     plat_thread_perf_core(PLAT_PERF_VSYNC);
     uint64_t next = plat_now_ns();
@@ -40,7 +47,8 @@ static void *vsync_thread(void *arg) {
         static int test_run = -1;
         if (test_run < 0) test_run = getenv("LARECOMP_HIDDEN") || getenv("LARECOMP_WINDOW_SHOT");
         if (g_settings.pause_unfocused && !test_run && !ui_window_focused()) continue;
-        __atomic_add_fetch(&g_vsync_count, 1, __ATOMIC_RELEASE);
+        if (__atomic_add_fetch(&g_vsync_count, 1, __ATOMIC_RELEASE) > hz_from && hz)
+            g_vsync_period = period = (uint64_t)(1e9 / atof(hz)), hz = NULL;
         __atomic_store_n(&g_vsync_ns, now, __ATOMIC_RELEASE);
         pthread_mutex_lock(&g_klock);
         kernel_signal(vsync_event);

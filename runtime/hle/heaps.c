@@ -156,8 +156,25 @@ HLE_FUNC("_ZN2nn3mem17StandardAllocator8AllocateEm", heap_std_alloc) {
     if (!c->x[0] && size) fail_once("standard allocation", lr, size);
 }
 
+// (LARECOMP_LOG_HEAPS) what the allocator of large blocks has left, twice a second, and the least it had since the last
+// line: loading a level comes close to its end
+static void log_free(Cpu *c, uint64_t self) {
+    static uint64_t last, total, least = ~0ull;
+    Cpu keep = *c;
+    c->x[0] = self;
+    guest_call(c, orig("_ZNK2nn3mem17StandardAllocator16GetTotalFreeSizeEv", &total));
+    uint64_t left = c->x[0], now = plat_now_ns();
+    *c = keep;
+    if (left < least) least = left;
+    if (now - last < 500000000ull) return;
+    last = now;
+    LOG("[heaps] standard allocator %llx: %.1f MB free, at least %.1f MB\n", (unsigned long long)self, left / 1048576.0, least / 1048576.0);
+    least = ~0ull;
+}
+
 HLE_FUNC("_ZN2nn3mem17StandardAllocator8AllocateEmm", heap_std_alloc_a) {
     uint64_t lr = c->x[30], size = c->x[1];
+    if (ENV("LARECOMP_LOG_HEAPS") && size >= 0x40000) log_free(c, c->x[0]);
     CALL("_ZN2nn3mem17StandardAllocator8AllocateEmm");
     if (!c->x[0] && size) fail_once("standard allocation (aligned)", lr, size);
 }

@@ -44,6 +44,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "stereo.h"
 #include "../game_addresses.h"
 #include "../rt.h"
 #include "../platform.h"
@@ -65,6 +66,9 @@ int interp_wanted(void) {
     // (another game: off - its indirect draws and depth clip bypass the replay tape (renderer.m E_*), so the
     // in-betweens would miss them; LARECOMP_INTERP above still turns it on for tests)
     if (game_other()) return INTERP_OFF;
+#ifndef __APPLE__
+    if (stereo_mode_wanted()) return INTERP_OFF;  // (3D: the GPU's time goes to the second eye)
+#endif
     return g_settings.frame_interp ? INTERP_ON : INTERP_OFF;
 }
 
