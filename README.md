@@ -407,7 +407,7 @@ Release builds include these components; their source code for the exact version
 | BIZ UDPGothic font (Regular, Linux and Windows) | 1.05 (Google Fonts) | SIL OFL 1.1 | https://github.com/googlefonts/morisawa-biz-ud-gothic, https://github.com/google/fonts/tree/main/ofl/bizudpgothic |
 | DejaVu Sans font (Book, Bold) | 2.37 | Bitstream Vera license (DejaVu changes public domain) | https://github.com/dejavu-fonts/dejavu-fonts/releases/tag/version_2_37 |
 | sentry-native with Crashpad (opt-in crash reports: macOS, Windows x64, Linux x64; release and nightly builds) | 0.13.6 | MIT; Crashpad: Apache 2.0; its parts: `licenses/sentry-native.txt` | https://github.com/getsentry/sentry-native/releases/download/0.13.6/sentry-native.zip |
-| RenHDrum (HD Rumble, Windows; with Flydigi Apex 5 support) | 0.8.1, commit `8d55469` | MIT or Apache 2.0 | https://github.com/victoria4dx/RenHDrum/tree/flydigi-apex5, https://github.com/trzz1214/RenHDrum |
+| RenHDrum (HD Rumble, Windows; with Flydigi Apex 5 support) | 0.8.1, commit `18a043b` | MIT or Apache 2.0 | https://github.com/victoria4dx/RenHDrum/tree/flydigi-apex5, https://github.com/trzz1214/RenHDrum |
 | SMAA (shader and lookup textures, built in) | 2013 (repository master) | MIT | https://github.com/iryoku/smaa |
 
 The exact build scripts that fetch and build these (with checksums) are in this repository: `tools/build_deps_macos.sh`,

@@ -4,7 +4,7 @@ HD Rumble for the controllers players have: Switch Pro Controller, DualSense, Xb
 and Flydigi Apex 5. By Three-Dola, https://github.com/trzz1214/RenHDrum, MIT license (`LICENSE-MIT`, `NOTICE`).
 
 These files are the recomp C bridge and header of [victoria4dx/RenHDrum](https://github.com/victoria4dx/RenHDrum),
-branch `flydigi-apex5` (commit `8d55469`: RenHDrum 0.8.1 plus Flydigi Apex 5 support), unchanged:
+branch `flydigi-apex5` (commit `18a043b`: RenHDrum 0.8.1 plus Flydigi Apex 5 support), unchanged:
 `integrations/recomp-c/bridge/renhdrum_recomp_bridge.c` / `.h` and `include/renhdrum.h`. The bridge loads
 `renhdrum.dll` from the program's folder at run time; without it the controllers rumble through SDL as before.
 
